@@ -129,11 +129,30 @@ void flash(uint32_t colour, int times) {
   flashEnd = flashStart + times * 300;
 }
 
+uint32_t batteryColour();
+bool batteryOn();
+
+// At start: red, green and blue to test the LED, then how full the battery is. The mic works meanwhile.
+bool startLights(uint32_t now) {
+  static bool over = false;
+  static const uint32_t start = now;
+  now -= start;
+  if (over) return false;
+  if (now < 750) led(now < 250 ? RED : now < 500 ? GREEN : BLUE);
+  else if (now < 2550 && !HWCDCSerial.isPlugged()) led(now < 1050 ? OFF : batteryColour());
+  else {
+    over = true;
+    if (batteryOn() && !HWCDCSerial.isPlugged()) store.putFloat("volts", batteryVolts);
+  }
+  return !over;
+}
+
 void updateLed() {
   const uint32_t now = millis();
   if (recording) led(RED);
   else if ((int32_t)(flashEnd - now) > 0) led((now - flashStart) % 300 < 180 ? flashColour : OFF);
   else if (askApproval) led(now % 600 < 300 ? BLUE : OFF);
+  else if (startLights(now)) return;
   else if (mic == Mic::Ok) led(pcReady() ? READY : NO_PC);
   else if (mic == Mic::Waiting) led(OFF);
   else led(now % 1000 < 500 ? YELLOW : OFF);
@@ -474,19 +493,8 @@ void setup() {
   store.getBytes("apps", apps, sizeof(apps));
   ble.begin(store);  // first, so the app can already connect
 
-  // LED test: red, green, blue, then the battery colour.
-  for (uint32_t c : {RED, GREEN, BLUE}) {
-    led(c);
-    delay(250);
-  }
+  updateLed();  // the start lights
   batteryVolts = readBattery();
-  if (!HWCDCSerial.isPlugged()) {
-    led(OFF);
-    delay(300);
-    led(batteryColour());
-    delay(1500);
-    if (batteryOn()) store.putFloat("volts", batteryVolts);
-  }
 
   sound = (int16_t *)ps_malloc(RATE * MAX_SECONDS * 2);
   soundMax = RATE * MAX_SECONDS;
@@ -499,7 +507,10 @@ void setup() {
   i2s.setPins(PIN_MIC_SCK, PIN_MIC_WS, -1, PIN_MIC_SD);
   micStarted = i2s.begin(I2S_MODE_STD, RATE, I2S_DATA_BIT_WIDTH_32BIT, I2S_SLOT_MODE_STEREO, I2S_STD_SLOT_BOTH);
   gpio_pulldown_en((gpio_num_t)PIN_MIC_SD);  // a loose SD wire then reads as "no data"
-  for (int i = 0; i < 50; i++) readMic();    // the mic needs a moment after power-on
+  for (int i = 0; i < 50; i++) {             // the mic needs a moment after power-on
+    readMic();
+    updateLed();
+  }
   micCheck.take();
   meter.takeDb();
 
