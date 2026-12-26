@@ -2,7 +2,8 @@
 
 It reports what happens by calling tell(event, value):
 
-connection  "Bluetooth", "USB", "searching", "no bluetooth", "bluetooth stuck", "other mic", "usb busy"
+connection  "Bluetooth", "USB", "searching", "no bluetooth", "bluetooth stuck", "restarting",
+            "other mic", "usb busy"
 activity    "starting", "ready", "listening", "converting", "typed", "enter", "nothing", "approve"
 level       0 to 1, how loud you talk
 status      (mic, battery volts)
@@ -15,6 +16,7 @@ import logging
 import queue
 import threading
 import time
+from concurrent.futures import Future, wait
 
 import devices
 import speech
@@ -30,6 +32,7 @@ HELLO_SECONDS = 2  # the mic stops sending to an app that is silent for 8 second
 SILENT_SECONDS = 12  # the mic says something every 5 seconds
 NOT_OURS_SECONDS = 4  # another ESP32 board does not answer like the mic
 RETRY_SECONDS = 15
+LOOK_SECONDS = 0.4  # how often it looks for a USB cable
 
 
 class Core:
@@ -41,7 +44,10 @@ class Core:
         self.engine = None
         self.in_front = False  # the app window itself has the cursor
         self.no_answers = 0  # Bluetooth saw the mic but could not connect, this many times in a row
-        self.restart = False  # Bluetooth, before the next search
+        self.no_bluetooth = False
+        self.restarting = False  # Bluetooth is being switched off and on
+        self.search = None  # the search by Bluetooth that is going on
+        self.air = threading.Lock()
         self.not_ours = {}  # USB ports and Bluetooth addresses of other boards, and until when to leave them alone
         self.key = load_key(settings.path.with_name("app.key"))
 
@@ -59,6 +65,7 @@ class Core:
     def reconnect(self):
         """Look for the mic again, after a change in the settings."""
         self.not_ours.clear()
+        self.search, self.no_answers, self.no_bluetooth = None, 0, False
         if self.device:
             self.device.close()
 
@@ -68,7 +75,19 @@ class Core:
         self.reconnect()
 
     def restart_bluetooth(self):
-        self.restart = True
+        """Only when the user asks for it: it disconnects all Bluetooth devices for a moment."""
+        if self.restarting:
+            return
+        self.restarting, self.search, self.no_answers = True, None, 0
+        self.tell("connection", "restarting")
+        threading.Thread(target=self._restart_bluetooth, name="restart", daemon=True).start()
+
+    def _restart_bluetooth(self):
+        try:
+            devices.restart_bluetooth()
+        except Exception as error:
+            log.warning("restart: %r", error)
+        self.restarting = False
 
     # ---------- The mic ----------
     def _connect(self):
@@ -88,8 +107,9 @@ class Core:
         log.info("stopped")
 
     def _find(self):
+        """One quick look at USB, while Bluetooth searches on the side. So a cable is seen at once."""
         way = self.settings["connect"]
-        state = "searching"
+        usb_busy = False
         if way != "bluetooth":
             for port in usb_ports():
                 if port in self._others():
@@ -97,38 +117,68 @@ class Core:
                 try:
                     return UsbDevice(port, self.key)
                 except Busy:
-                    state = "usb busy"
+                    usb_busy = True
                 except Lost as error:
                     log.info("%s: %s", port, error)
-        if way != "usb":
+        if way != "usb" and not self.restarting and (device := self._search()):
+            return device
+        if self.restarting:
+            state = "restarting"
+        elif usb_busy:
+            state = "usb busy"
+        elif self.no_bluetooth:
+            state = "no bluetooth"
+        elif self.no_answers > 1:
+            state = "bluetooth stuck"
+        elif any(":" in name or "-" in name for name in self._others()):
+            state = "other mic"
+        else:
+            state = "searching"
+        self.tell("connection", state)
+        if way == "usb" or self.restarting or not self.search:
+            time.sleep(LOOK_SECONDS)
+        return None
+
+    def _search(self):
+        """Gives the mic if Bluetooth has found it by now."""
+        if not self.search:
+            self.search = Future()
+            threading.Thread(target=self._search_air, args=(self.search,), name="search", daemon=True).start()
+        search = self.search
+        wait([search], LOOK_SECONDS)
+        if not search.done():
+            return None
+        self.search = None
+        self.no_bluetooth = False
+        try:
+            device = search.result()
+            self.settings["mic"] = device.key.hex()
+            self.no_answers = 0
+            return device
+        except NoAnswer as error:
+            log.info("bluetooth, no answer: %s", error)
+            self.no_answers += 1
+        except NoBluetooth:
+            self.no_bluetooth = True
+        except OtherMic as error:
+            log.info("another mic at %s", error)
+            self.not_ours[str(error)] = time.monotonic() + 60
+        except Lost as error:
+            log.info("bluetooth: %s", error)
+        return None
+
+    def _search_air(self, search):
+        with self.air:  # two connections at once would disturb each other
             try:
                 device = BluetoothDevice(self.key, bytes.fromhex(self.settings["mic"]), self._others())
-                self.settings["mic"] = device.key.hex()
-                self.no_answers = 0
-                return device
-            except NoAnswer as error:
-                log.info("bluetooth, no answer: %s", error)
-                self.no_answers += 1
-            except NoBluetooth:
-                state = "no bluetooth"
-            except OtherMic as error:
-                log.info("another mic at %s", error)
-                self.not_ours[str(error)] = time.monotonic() + 60
-            except Lost as error:
-                log.info("bluetooth: %s", error)
-        if self.restart:
-            self.restart, self.no_answers = False, 0
-            try:
-                devices.restart_bluetooth()
-            except (Lost, NoBluetooth) as error:
-                log.warning("restart: %s", error)
-        if state == "searching" and self.no_answers > 1:
-            state = "bluetooth stuck"
-        elif state == "searching" and any(":" in name or "-" in name for name in self._others()):
-            state = "other mic"
-        self.tell("connection", state)
-        time.sleep(0.5 if way == "auto" else 1)
-        return None
+            except Exception as error:
+                search.set_exception(error)
+                return
+            if search is not self.search or self.device:  # too late, there is a cable now
+                device.close()
+                search.set_exception(Lost("not needed any more"))
+            else:
+                search.set_result(device)
 
     def _others(self):
         now = time.monotonic()

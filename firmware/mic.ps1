@@ -111,7 +111,10 @@ function Install-Firmware($board) {
     $newest = (Get-ChildItem $sketch -File | Measure-Object LastWriteTime -Maximum).Maximum
     if (-not (Test-Path $binary) -or (Get-Item $binary).LastWriteTime -lt $newest) {
         Write-Host 'Building the firmware. The first time takes about 2 minutes...'
-        & $cli compile --fqbn $settings --output-dir $build $sketch
+        foreach ($try in 1, 2) {   # another program, such as a virus scanner, can hold a file for a moment
+            & $cli compile --fqbn $settings --output-dir $build $sketch
+            if (-not $LASTEXITCODE) { break }
+        }
         if ($LASTEXITCODE) { throw 'The firmware did not build. The reason is above.' }
         (Get-Item $binary).LastWriteTime = Get-Date
     }

@@ -1,62 +1,171 @@
 # Push-to-talk mic
 
-A small ESP32-S3 device that types what you say into any window on your PC.
+A small wireless mic with one button. Hold the button and talk, and your words are typed where your cursor is: in Claude, in any other AI chat, in any window.
 
-- **Hold the button and talk.** Release it, and your words are typed where your cursor is.
-- **Press the button twice quickly** to press Enter.
+![The app: ready, listening, and typed](docs/app.png)
 
-Speech becomes text on your own PC with [Whisper](https://github.com/ggml-org/whisper.cpp). It is free, has no word limit, and your voice is never saved or sent to the internet. English and Hindi work today.
+- **Hold the button** and talk, up to 30 seconds. Let go, and the text is typed.
+- **Press twice quickly** to press Enter.
+- **English and Hindi.** The app finds out by itself which one you speak.
+- **Free and private.** Your voice becomes text on your own computer. There is no account and no word limit.
 
-![Circuit diagram](wiring/circuit-diagram.png)
+Everything is on this page. To build the mic yourself, see [Make the mic](docs/make-the-mic.md). To change the app, see [Change the app](docs/change-the-app.md).
 
-## Parts
+## 1. Install the app
 
-| Part | Job |
+Get the newest app from the **[download page](https://github.com/chitrang313/push-to-talk-mic/releases/latest)**.
+
+| Computer | File | Needs |
+|---|---|---|
+| Windows | `Push-to-talk-mic-Windows.exe` | Windows 10 (2004) or 11, 64-bit |
+| Mac | `Push-to-talk-mic-Mac.dmg` | macOS 13 or newer, Apple M1 or newer |
+
+Keep about 1 GB of disk space free. A graphics card is not needed, but it makes the text come much faster.
+
+### Windows
+
+1. Open `Push-to-talk-mic-Windows.exe`.
+2. Windows may say **Windows protected your PC**, because the app has no paid certificate. Click **More info**, then **Run anyway**.
+3. Click through the installer. It does not need an administrator.
+
+### Mac
+
+1. Open `Push-to-talk-mic-Mac.dmg` and drag the app onto **Applications**.
+2. Open the app. macOS blocks it the first time, because it has no paid certificate. Click **Done**.
+3. Open **System Settings > Privacy & Security**, scroll down, and click **Open Anyway**.
+4. Allow **Bluetooth** when macOS asks.
+5. Allow **Accessibility** when macOS asks. Without it, the app may not type for you.
+
+After you install a newer version, macOS can forget the Accessibility permission. Remove the app from that list with the minus button, then add it again.
+
+### The first start
+
+<img src="docs/first-start.png" alt="The first start: the speech model is being downloaded" width="430">
+
+The app downloads the speech model once (547 MB). If the internet drops, it carries on from the same place. After that, the app works without internet.
+
+## 2. Connect the mic
+
+You do not need to add the mic in the Bluetooth settings of your computer. The app finds it.
+
+**With the USB cable (the easiest start)**
+
+1. Turn the slide switch on the mic **off**.
+2. Plug the cable into the mic and the computer.
+3. The app shows **Connected by USB cable**.
+
+From then on, this computer and this mic also know each other by Bluetooth.
+
+**With Bluetooth only**
+
+1. Switch the mic on. Its light turns dim blue.
+2. Open the app. The mic starts to blink blue, and the app says **Press the button on your mic**.
+3. Press the button once. That allows this computer. Nobody else can use your mic without pressing its button.
+
+Later the app connects by itself whenever the mic is on. The mic remembers the last 4 computers. If a computer has no Bluetooth, the app asks for the USB cable.
+
+## 3. Talk
+
+1. Click where you want the text, for example in the message box of Claude.
+2. Hold the button. Wait for the red light, then talk.
+3. Let go. A moment later the text is typed.
+4. Press the button twice quickly to send it with Enter.
+
+The app window can stay behind other windows, or be minimised. It also keeps your last texts under **What you said**, so you can copy them again. They are gone when you close the app.
+
+## What the app shows
+
+The light in the app and the light on the mic use the same colours.
+
+| App | Meaning | What to do |
+|---|---|---|
+| **Looking for your mic** | It is not connected | Switch the mic on, or plug in the cable |
+| **Bluetooth does not answer** | The Bluetooth of this computer is stuck | Click **Restart Bluetooth**, or use the cable |
+| **Plug in the USB cable** | This computer has no Bluetooth, or it is off | Use the cable, or switch Bluetooth on |
+| **Press the button on your mic** | This computer is new for the mic | Press the button once |
+| **Downloading the speech model** | Only at the first start | Wait |
+| **Getting ready** | The speech model is loading | Wait a few seconds |
+| **Ready** | All is well | Hold the button and talk |
+| **Listening** | It hears you. The line moves with your voice | Let go when you finish |
+| **Converting** | Your voice becomes text | Wait a moment |
+| **Typed** | Done, with the time it took | |
+| **Enter pressed** | You pressed the button twice | |
+| **No speech heard** | It was silent, or only noise | Hold the mic closer |
+| **No signal from the microphone** | A mic wire is loose | See [Make the mic](docs/make-the-mic.md) |
+
+Below that you see how the mic is connected, and how full its battery is.
+
+| Light on the mic | Meaning |
 |---|---|
-| ESP32-S3 N16R8 board | The brain, with a built-in RGB LED |
-| INMP441 | Microphone |
-| Push button | Talk, and Enter |
-| 18650 cell and holder | Battery |
-| HW-373 (TP4056) | Charges the battery by USB-C |
-| MT3608 | Makes 5.0 V from the battery |
-| Slide switch, two 150 kOhm resistors | Power switch, battery level |
+| Red, green, blue, then one more colour | It starts. The last colour is the battery: green is high, yellow is medium, red is low, purple is USB power |
+| Dim blue | On, but no app is connected |
+| Blinking blue | A new computer wants to use it. Press the button to allow that |
+| Dim green | Ready |
+| Red | It is listening |
+| 2 green blinks | Your voice was sent |
+| 2 yellow blinks | Sent, but you were too loud or too quiet |
+| 4 red blinks | No computer got it |
+| 1 blue blink | Enter |
+| Slow yellow blinks | The microphone inside has a problem |
 
-Open [wiring/index.html](wiring/index.html) in a browser for every wire, step by step. Two rules matter most:
+## Settings
 
-- Set the MT3608 to **5.0 V before** you connect it to the board.
-- Turn the slide switch **off** before you plug in USB.
+They are at the bottom of the app window.
 
-## 1. Load the firmware
+- **Language you speak:** choose English or Hindi if you always speak the same one. The text comes a little sooner, and the app never guesses wrong.
+- **Connect by:** Automatic takes the cable if it is plugged in, and Bluetooth if not. **Use a new mic** forgets the old mic and connects to another one.
+- **Open at start-up:** the app starts with your computer, minimised.
 
-Install [Arduino IDE 2](https://www.arduino.cc/en/software) with the **esp32** boards package by Espressif (tested with 3.3.8). Plug in the board, then run:
+## Battery
 
-```powershell
-powershell -ExecutionPolicy Bypass -File firmware\mic.ps1
-```
+- **Charge** with a USB-C charger in the blue charging board (HW-373), with the slide switch off.
+- **Never** leave the slide switch on while a USB cable is in the mic.
+- The percentage is an estimate from the voltage. With the USB cable the app shows **USB power**.
 
-It builds and loads the firmware, then tests the mic and button. The LED blinks yellow if the mic gives no data, and is dim green when the mic is OK. Press Ctrl+C when you are done.
+## Fix a problem
 
-This test saves your recordings in `firmware/recordings`. The app below never does.
+**The app keeps looking for the mic.** Is the slide switch on, and does the mic show dim blue? Switch it off and on. If another computer nearby has the app open, close it there: the mic talks to one computer at a time.
 
-## 2. Start the app
+**"Bluetooth does not answer".** Some Bluetooth adapters get stuck, mostly older USB ones. Click **Restart Bluetooth** in the app. Your other Bluetooth devices disconnect for a few seconds too. If that does not help, take the adapter out and put it back, or use the cable.
 
-You need Windows, [Python 3](https://www.python.org/downloads/), and an [ffmpeg](https://ffmpeg.org/download.html) that has Whisper built in. The "full" build from gyan.dev has it.
+**"This is a different mic".** The app found a mic that is not the one it knows. Plug it in by USB once, or choose **Connect by > Use a new mic**.
 
-Download [ggml-large-v3-turbo-q5_0.bin](https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin) (547 MB) into `app/models`, then run:
+**"The USB port is busy".** Another program uses it. Close Arduino IDE or `mic.ps1`.
 
-```powershell
-python app\push_to_talk.py
-```
+**The cable does nothing.** Some cables only charge. Try another cable.
 
-Add `en`, `hi` or `gu` at the end to fix the language. English only is about 0.3 seconds faster.
+**The text appears in the app, but not in my window.** Click in your window first. On Windows, a program that runs as administrator does not accept typing from normal apps. On a Mac, check the Accessibility permission. You can always click **Copy**.
 
-Text is ready about 1 second after you release the button (measured on an NVIDIA RTX 3050). The app uses about 0.8 GB of graphics memory.
+**Wrong words.** Hold the mic about a hand away from your mouth. Choose your language in the settings.
 
-## Status
+**The text comes slowly.** Without a graphics card, the computer needs much longer. Say shorter parts.
 
-| Feature | State |
+**Something else.** The app keeps notes about problems, never about what you say, in `log.txt`:
+Windows `%LOCALAPPDATA%\Push-to-talk mic`, Mac `~/Library/Application Support/Push-to-talk mic`.
+
+## Your privacy
+
+- Your voice goes from the mic to your computer, and nowhere else. Sound sent by Bluetooth is encrypted.
+- The app never saves your voice. Your texts stay in memory until you close the app.
+- The app uses the internet only to download the speech model.
+
+## Remove the app
+
+- **Windows:** Settings > Apps > Installed apps > Push-to-talk mic > Uninstall. It asks if the speech model should go too.
+- **Mac:** switch off **Open at start-up**, move the app to the Trash, and delete the folder named above.
+
+## What is tested
+
+| Part | State |
 |---|---|
-| USB cable | Works |
-| Bluetooth | In progress |
-| Running from the battery | Not tested yet |
+| USB cable | Works, tested with the real mic on Windows 11 |
+| Windows app | Every build is installed, opened and removed on a GitHub computer, and must understand a real recording |
+| Mac app | Every build is installed on a GitHub computer, and must understand a real recording. Not tried by a person yet |
+| Bluetooth | The first version worked. Its encryption is new since then, and is tested by cable only, not by radio yet |
+| **Restart Bluetooth** button | Not tested yet |
+| Running from the battery, and the percentage | Not tested yet |
 | Gujarati to English | Planned |
+
+## Thanks
+
+Speech to text is [Whisper](https://github.com/openai/whisper) by OpenAI, run by [whisper.cpp](https://github.com/ggml-org/whisper.cpp). Bluetooth in the app is [Bleak](https://github.com/hbldh/bleak).

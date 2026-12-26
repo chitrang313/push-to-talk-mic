@@ -1,5 +1,5 @@
-# Tests the app, builds it for Windows and Mac, checks that both really turn speech into text,
-# and puts them on the Releases page. Runs for every change on main that touches the app.
+# Tests the app, builds it for Windows and Mac, installs both, checks that they really turn speech
+# into text, and puts them on the Releases page. Runs for every change on main that touches the app.
 # A branch named build/something does the same without a release.
 name: Build the apps
 
@@ -81,23 +81,6 @@ jobs:
       - name: Pack the app
         run: python -m PyInstaller --noconfirm build/app.spec
 
-      # Does the packed app work? It must understand a real recording.
-      - id: model
-        uses: actions/cache@v4
-        with: { path: model, key: "${{ env.MODEL }}", enableCrossOsArchive: true }
-      - if: steps.model.outputs.cache-hit != 'true'
-        run: mkdir -p model && curl -sSfL --retry 5 -o "model/$MODEL" "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/$MODEL"
-      - name: Check the packed app with a real recording
-        env: { PYTHONUTF8: "1" }
-        run: |
-          export PTT_MODEL="$PWD/model/$MODEL" PTT_WHISPER_LOG="$PWD/whisper.txt"
-          app="dist/Push-to-talk mic/Push-to-talk mic.exe"
-          [ "$RUNNER_OS" = macOS ] && app="dist/Push-to-talk mic.app/Contents/MacOS/Push-to-talk mic"
-          "$app" --check app/tests/speech_medium.wav result.txt || true
-          grep -iE "backend|device|system_info|encode time|threads" whisper.txt | head -20 || true
-          cat result.txt
-          grep -i "wiring diagram" result.txt
-
       - name: Make the installer (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -113,6 +96,53 @@ jobs:
           for i in 1 2 3; do
             hdiutil create -volname "Push-to-talk mic" -srcfolder image -ov -format UDZO "dist/${{ matrix.file }}" && break || sleep 5
           done
+
+      # Installs the finished file as people do. The app must then understand a real recording.
+      - id: model
+        uses: actions/cache@v4
+        with: { path: model, key: "${{ env.MODEL }}", enableCrossOsArchive: true }
+      - if: steps.model.outputs.cache-hit != 'true'
+        run: mkdir -p model && curl -sSfL --retry 5 -o "model/$MODEL" "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/$MODEL"
+      - name: Install it (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $setup = Start-Process -Wait -PassThru "dist\${{ matrix.file }}" "/VERYSILENT /SUPPRESSMSGBOXES /LOG=install.txt"
+          if ($setup.ExitCode) { Get-Content install.txt -Tail 30; exit 1 }
+          "APP=$env:LOCALAPPDATA\Programs\Push-to-talk mic\Push-to-talk mic.exe" >> $env:GITHUB_ENV
+      - name: Install it (Mac)
+        if: runner.os == 'macOS'
+        run: |
+          hdiutil attach -quiet -mountpoint /tmp/dmg "dist/${{ matrix.file }}"
+          cp -R "/tmp/dmg/Push-to-talk mic.app" /Applications/ && hdiutil detach -quiet /tmp/dmg
+          codesign --verify --deep --strict "/Applications/Push-to-talk mic.app"  # a broken seal shows as "damaged"
+          echo "APP=/Applications/Push-to-talk mic.app/Contents/MacOS/Push-to-talk mic" >> "$GITHUB_ENV"
+      - name: Check the installed app with a real recording
+        env: { PYTHONUTF8: "1" }
+        timeout-minutes: 15
+        run: |
+          export PTT_MODEL="$PWD/model/$MODEL" PTT_WHISPER_LOG="$PWD/whisper.txt"
+          "$APP" --check app/tests/speech_medium.wav result.txt || true
+          grep -iE "loaded .* backend|using device|system_info" whisper.txt | sort -u | head || true
+          cat result.txt
+          grep -i "wiring diagram" result.txt
+      - name: Open the app, close it, and remove it (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:PTT_MODEL = "$PWD\model\$env:MODEL"
+          $app = Start-Process -PassThru $env:APP
+          Start-Sleep 15
+          if ($app.HasExited) { Get-Content "$env:LOCALAPPDATA\Push-to-talk mic\log.txt"; throw "The app closed by itself, code $($app.ExitCode)" }
+          $app.Refresh(); "Open, window: '$($app.MainWindowTitle)', memory: $([int]($app.WorkingSet64 / 1MB)) MB"
+          [void]$app.CloseMainWindow()
+          if (-not $app.WaitForExit(15000)) { throw "The app did not close" }
+          if (Get-Process whisper-server -ErrorAction SilentlyContinue) { throw "The speech program still runs" }
+          Get-Content "$env:LOCALAPPDATA\Push-to-talk mic\log.txt"
+          $folder = Split-Path $env:APP
+          Start-Process -Wait "$folder\unins000.exe" "/VERYSILENT /SUPPRESSMSGBOXES"
+          Start-Sleep 3
+          if (Test-Path $env:APP) { throw "The app is still there after removing it" }
       - uses: actions/upload-artifact@v4
         with: { name: "${{ matrix.name }}", path: "dist/${{ matrix.file }}", if-no-files-found: error, retention-days: 5, compression-level: 0 }
 

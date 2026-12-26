@@ -124,6 +124,8 @@ class State:
         if self.connection == "bluetooth stuck":
             return View(FAULT, "Bluetooth does not answer", "Switch it off and on, or plug in the USB cable.",
                         button="Restart Bluetooth" if can_restart_bluetooth else "")  # fmt: skip
+        if self.connection == "restarting":
+            return View(WORK, "Restarting Bluetooth", "This takes a few seconds.")
         if self.connection == "other mic":
             return View(FAULT, "This is a different mic", "Is it yours? Plug it in by USB once, or choose Connect by, Use a new mic.")
         if self.connection == "usb busy":
