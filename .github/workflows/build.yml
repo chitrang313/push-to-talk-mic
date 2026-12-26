@@ -24,6 +24,7 @@ env:
 jobs:
   build:
     strategy:
+      fail-fast: false
       matrix:
         include:
           - { os: windows-latest, name: Windows, file: Push-to-talk-mic-Windows.exe }
