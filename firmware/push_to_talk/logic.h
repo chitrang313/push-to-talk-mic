@@ -1,0 +1,155 @@
+// Button and sound logic. No Arduino calls in here, so it can be tested on a PC.
+#pragma once
+#include <math.h>
+#include <stddef.h>
+#include <stdint.h>
+
+// ---------- Button ----------
+enum class Press {
+  None,
+  Down,     // just pressed: start keeping sound, so the first word is not lost
+  Hold,     // held long enough: this is a real recording
+  HoldEnd,  // released after a hold: recording finished
+  Tap,      // one short press: throw the sound away
+  Double    // second short press soon after the first: Enter
+};
+
+class Button {
+ public:
+  static const uint32_t DEBOUNCE_MS = 15;
+  static const uint32_t HOLD_MS = 250;  // shorter than this is a tap
+  static const uint32_t GAP_MS = 350;   // longest pause between two taps
+
+  Press update(bool down, uint32_t now) {
+    if (down != raw_) {
+      raw_ = down;
+      rawAt_ = now;
+    }
+    if (raw_ != stable_ && now - rawAt_ >= DEBOUNCE_MS) {
+      stable_ = raw_;
+      if (stable_) {
+        downAt_ = rawAt_;
+        held_ = false;
+        return Press::Down;
+      }
+      if (held_) return Press::HoldEnd;
+      const bool second = tapped_ && downAt_ - tapUpAt_ <= GAP_MS;
+      tapped_ = !second;
+      tapUpAt_ = rawAt_;
+      return second ? Press::Double : Press::Tap;
+    }
+    if (stable_ && raw_ && !held_ && now - downAt_ >= HOLD_MS) {
+      held_ = true;
+      tapped_ = false;
+      return Press::Hold;
+    }
+    return Press::None;
+  }
+
+ private:
+  bool raw_ = false, stable_ = false, held_ = false, tapped_ = false;
+  uint32_t rawAt_ = 0, downAt_ = 0, tapUpAt_ = 0;
+};
+
+// ---------- Sound ----------
+// Turns one 32-bit mic sample into 16-bit sound: removes the constant offset
+// and low rumble (below about 80 Hz) and makes it 4 times louder.
+class Cleaner {
+ public:
+  int16_t next(int32_t raw) {
+    const float x = raw / 65536.0f * 4.0f;
+    y_ = x - x_ + 0.969f * y_;
+    x_ = x;
+    if (y_ > 32767.0f) return 32767;
+    if (y_ < -32768.0f) return -32768;
+    return (int16_t)y_;
+  }
+
+ private:
+  float x_ = 0, y_ = 0;
+};
+
+// Average loudness in dB. 0 is the loudest possible, quiet rooms are about -60.
+class Loudness {
+ public:
+  void add(int16_t s) {
+    sum_ += (double)s * s;
+    count_++;
+  }
+  uint32_t count() const { return count_; }
+  float takeDb() {
+    const double rms = count_ ? sqrt(sum_ / count_) : 0;
+    sum_ = 0;
+    count_ = 0;
+    return rms < 1 ? -90.0f : (float)(20 * log10(rms / 32768.0));
+  }
+
+ private:
+  double sum_ = 0;
+  uint32_t count_ = 0;
+};
+
+// Facts about one recording, for the "too quiet / good / too loud" answer.
+class Recording {
+ public:
+  void add(int16_t s) {
+    total_++;
+    if (s == 32767 || s == -32768) clipped_++;
+    window_.add(s);
+    if (window_.count() == 800) {  // 50 ms
+      const float db = window_.takeDb();
+      if (db > loudest_) loudest_ = db;
+    }
+  }
+  float loudestDb() const { return loudest_; }
+  bool tooLoud() const { return clipped_ * 1000 > total_; }
+  bool tooQuiet() const { return loudest_ < -46; }
+
+ private:
+  Loudness window_;
+  float loudest_ = -90;
+  uint32_t total_ = 0, clipped_ = 0;
+};
+
+// ---------- Is the mic wired correctly? ----------
+enum class Mic { Waiting, Ok, WrongSide, NoData, StuckHigh };
+
+class MicCheck {
+ public:
+  void add(int32_t left, int32_t right) {
+    l_.add(left);
+    r_.add(right);
+  }
+  Mic take() {
+    const bool l = l_.alive(), r = r_.alive();
+    const bool high = l_.lo == -1 && l_.hi == -1;
+    l_ = Side();
+    r_ = Side();
+    if (l) return Mic::Ok;
+    if (r) return Mic::WrongSide;
+    return high ? Mic::StuckHigh : Mic::NoData;
+  }
+
+ private:
+  struct Side {
+    int32_t lo = INT32_MAX, hi = INT32_MIN;
+    void add(int32_t raw) {
+      const int32_t v = raw >> 8;  // the mic sends 24 bits
+      if (v < lo) lo = v;
+      if (v > hi) hi = v;
+    }
+    // Even in a silent room a working mic moves by more than 1000.
+    bool alive() const { return hi > lo && (int64_t)hi - lo > 200; }
+  } l_, r_;
+};
+
+// Checksum, so the PC knows that a recording arrived complete.
+// To add a next piece, give it the checksum so far.
+inline uint32_t crc32(const uint8_t *data, size_t len, uint32_t crc = 0) {
+  crc = ~crc;
+  while (len--) {
+    crc ^= *data++;
+    for (int i = 0; i < 8; i++) crc = (crc >> 1) ^ (0xEDB88320 & (0 - (crc & 1)));
+  }
+  return ~crc;
+}

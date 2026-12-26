@@ -1,0 +1,13 @@
+# Whisper model: 547 MB, download it with the link in README.md
+app/models/
+app/.venv/
+__pycache__/
+
+# Made on this PC. The build holds folder names, recordings hold voices.
+firmware/build/
+firmware/recordings/
+firmware/backup/
+
+# Old drafts
+usb-test/
+wiring/xiao-version.html
