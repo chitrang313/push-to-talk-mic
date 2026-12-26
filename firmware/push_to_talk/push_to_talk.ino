@@ -3,11 +3,19 @@
 //
 // Easiest way to load it: run mic.ps1 in the folder above.
 // With Arduino IDE instead: Tools > Board "ESP32S3 Dev Module",
-// USB CDC On Boot "Enabled", PSRAM "OPI PSRAM", Flash Size "16MB".
+// USB CDC On Boot "Enabled", PSRAM "OPI PSRAM", Flash Size "16MB",
+// Partition Scheme "16M Flash (3MB APP/9.9MB FATFS)".
+//
+// What it sends to the app, by Bluetooth or USB. Every message starts with @:
+//   @STATUS <mic> <battery volts>   mic: OK, NODATA, STUCK, SIDE or WAIT. 0.00 volts = USB power
+//   @APPROVE                        a new computer: press the button to allow it
+//   @START ... @END                 a recording, sent while the button is held
+//   @ENTER                          the button was pressed twice
 
 #include <ESP_I2S.h>
 #include <Preferences.h>
 #include <driver/gpio.h>
+#include "bluetooth.h"
 #include "logic.h"
 
 #if !defined(ARDUINO_USB_MODE) || ARDUINO_USB_MODE != 1
@@ -31,8 +39,10 @@ const size_t CLICK = RATE * 40 / 1000;  // 40 ms cut from the end: the click of 
 const float BATTERY_FIX = 1.00f;  // multimeter volts / printed volts
 
 const uint32_t OFF = 0x000000, RED = 0x300000, GREEN = 0x002800, BLUE = 0x000030;
-const uint32_t YELLOW = 0x281800, PURPLE = 0x200020, READY = 0x000600;
+const uint32_t YELLOW = 0x281800, PURPLE = 0x200020;
+const uint32_t READY = 0x000600, NO_PC = 0x000006;  // dim green, dim blue
 
+BleLink ble;
 I2SClass i2s;
 Preferences store;
 Button button;
@@ -46,27 +56,58 @@ size_t soundMax = 0, soundLen = 0;
 bool micStarted = false, capturing = false, recording = false, buttonStuck = false;
 float batteryVolts = 0;
 
-// ---------- Text goes to both USB sockets, so either one works ----------
-struct BothPorts : public Print {
-  size_t write(uint8_t c) override { return write(&c, 1); }
-  size_t write(const uint8_t *data, size_t len) override {
-    HWCDCSerial.write(data, len);
-    Serial0.write(data, len);
-    return len;
-  }
-} out;
-
+// ---------- The ways to a PC ----------
 struct Port {
   Stream *stream;
   char line[16] = "";
   uint8_t len = 0;
   uint32_t heardAt = 0;
-  bool app = false;   // a program on the PC is listening on this socket
-  bool live = false;  // it is push_to_talk.py, which wants the sound while you talk
+  bool app = false;   // a program on the PC is listening here
+  bool live = false;  // it is the app, which wants the sound while you talk
   bool sending = false;
   size_t sent = 0;   // sound samples sent so far
-  uint32_t crc = 0;  // checksum of them
-} ports[2] = {{&HWCDCSerial}, {&Serial0}};
+  size_t bytes = 0;  // and the bytes that took
+  uint32_t crc = 0;  // checksum of the bytes
+  Squeezer squeezer = {};
+} ports[3] = {{&HWCDCSerial}, {&Serial0}, {&ble}};
+Port &wireless = ports[2];
+
+bool pcReady() { return ports[0].app || ports[1].app || ports[2].app; }
+
+// Text for people. It goes to both USB sockets, but not where the app is listening.
+struct Text : public Print {
+  size_t write(uint8_t c) override { return write(&c, 1); }
+  size_t write(const uint8_t *data, size_t len) override {
+    for (Port &p : ports) {
+      if (&p != &wireless && !p.live) p.stream->write(data, len);
+    }
+    return len;
+  }
+} out;
+
+void tellApp(const char *message) {
+  for (Port &p : ports) {
+    if (p.app && p.live) p.stream->print(message);
+  }
+}
+
+// ---------- Computers that may use the mic over Bluetooth ----------
+uint64_t computers[4] = {};  // newest first
+bool askApproval = false;    // a new computer waits for a press of the button
+
+bool approved(uint64_t id) {
+  for (uint64_t c : computers) {
+    if (id && c == id) return true;
+  }
+  return false;
+}
+
+void approve(uint64_t id) {
+  if (!id || approved(id)) return;
+  memmove(computers + 1, computers, sizeof(computers) - sizeof(computers[0]));
+  computers[0] = id;
+  store.putBytes("computers", computers, sizeof(computers));
+}
 
 // ---------- LED ----------
 uint32_t ledNow = 0xFFFFFFFF, flashColour = OFF, flashStart = 0, flashEnd = 0;
@@ -87,7 +128,8 @@ void updateLed() {
   const uint32_t now = millis();
   if (recording) led(RED);
   else if ((int32_t)(flashEnd - now) > 0) led((now - flashStart) % 300 < 180 ? flashColour : OFF);
-  else if (mic == Mic::Ok) led(READY);
+  else if (askApproval) led(now % 600 < 300 ? BLUE : OFF);
+  else if (mic == Mic::Ok) led(pcReady() ? READY : NO_PC);
   else if (mic == Mic::Waiting) led(OFF);
   else led(now % 1000 < 500 ? YELLOW : OFF);
 }
@@ -130,6 +172,14 @@ void printMic() {
       break;
     case Mic::StuckHigh: out.println("MIC      the SD wire (pin 4) is stuck high. It may be touching 3V3."); break;
   }
+}
+
+void sendStatus() {
+  const char *name = mic == Mic::Ok ? "OK" : mic == Mic::WrongSide ? "SIDE" : mic == Mic::NoData ? "NODATA"
+                   : mic == Mic::StuckHigh ? "STUCK" : "WAIT";
+  char message[40];
+  snprintf(message, sizeof(message), "@STATUS %s %.2f\n", name, batteryOn() ? batteryVolts : 0.0f);
+  tellApp(message);
 }
 
 void printReport() {
@@ -176,26 +226,58 @@ void sendRecording() {
 void startLive() {
   for (Port &p : ports) {
     p.sending = p.app && p.live;
-    p.sent = p.crc = 0;
-    if (p.sending) p.stream->print("\n@START\n");
+    p.sent = p.bytes = p.crc = 0;
+    p.squeezer = Squeezer();
+    if (p.sending) p.stream->print(&p == &wireless ? "@START SQUEEZED\n" : "\n@START\n");
   }
 }
 
 // Sends at most 512 samples, so reading the mic never has to wait long.
-void sendLive(Port &p, size_t upTo) {
-  if (!p.sending || p.sent >= upTo) return;
+void sendByCable(Port &p, size_t upTo) {
   const size_t count = min(upTo - p.sent, (size_t)512);
   const uint8_t *data = (const uint8_t *)(sound + p.sent);
   p.stream->printf("@S %u\n", (unsigned)(count * 2));
   p.sending = sendAll(*p.stream, data, count * 2);
   p.crc = crc32(data, count * 2, p.crc);
+  p.bytes += count * 2;
   p.sent += count;
 }
 
+// Sends one packet. If Bluetooth is busy the sound simply stays in memory until the next try.
+void sendByAir(Port &p, size_t upTo) {
+  const size_t waiting = (upTo - p.sent) & ~1u;
+  if (waiting < 464 && recording) return;  // fill the packet: 464 samples are 29 ms
+  const size_t bytes = min(waiting / 2, ble.biggestPacket() - 8);
+  uint8_t packet[512];
+  const size_t head = sprintf((char *)packet, "@Q %u\n", (unsigned)bytes);
+  Squeezer next = p.squeezer;
+  next.squeeze(sound + p.sent, bytes * 2, packet + head);
+  if (!ble.send(packet, head + bytes)) {
+    p.sending = ble.connected();
+    return;
+  }
+  p.squeezer = next;
+  p.crc = crc32(packet + head, bytes, p.crc);
+  p.bytes += bytes;
+  p.sent += bytes * 2;
+}
+
+void sendLive(Port &p, size_t upTo) {
+  if (!p.sending || p.sent + 1 >= upTo) return;
+  if (&p == &wireless) sendByAir(p, upTo);
+  else sendByCable(p, upTo);
+}
+
 void finishLive() {
+  const uint32_t start = millis();
   for (Port &p : ports) {
-    while (p.sending && p.sent < soundLen) sendLive(p, soundLen);
-    if (p.sending) p.stream->printf("@END %u %08X\n", (unsigned)(soundLen * 2), (unsigned)p.crc);
+    while (p.sending && p.sent + 1 < soundLen) {
+      const size_t before = p.sent;
+      sendLive(p, soundLen);
+      if (p.sent == before) delay(2);  // Bluetooth was busy
+      if (millis() - start > 8000) p.sending = false;
+    }
+    if (p.sending) p.stream->printf("@END %u %08X\n", (unsigned)p.bytes, (unsigned)p.crc);
     p.sending = false;
   }
 }
@@ -223,7 +305,7 @@ void finishRecording() {
   Recording take;
   for (size_t i = 0; i < soundLen; i++) take.add(sound[i]);
   const bool good = !take.tooLoud() && !take.tooQuiet();
-  flash(good ? GREEN : YELLOW, 2);
+  flash(!pcReady() ? RED : good ? GREEN : YELLOW, pcReady() ? 2 : 4);  // red blinks: no PC got it
   out.printf("\r\nRECORDED %.1f seconds, loudest part %.0f dB: %s\r\n", soundLen / (float)RATE, take.loudestDb(),
              mic == Mic::NoData || mic == Mic::StuckHigh ? "no sound, fix the mic wires first"
              : take.tooLoud()  ? "too loud, hold it farther away"
@@ -241,6 +323,12 @@ void handleButton() {
   }
   switch (button.update(down, millis())) {
     case Press::Down:
+      if (askApproval) {
+        approve(ble.computer());
+        askApproval = false;
+        flash(GREEN, 2);
+        break;
+      }
       soundLen = 0;
       capturing = soundMax > 0;
       break;
@@ -262,6 +350,7 @@ void handleButton() {
       capturing = false;
       flash(BLUE, 1);
       out.println("\r\nBUTTON   double press = ENTER");
+      tellApp("@ENTER\n");
       break;
     case Press::None: break;
   }
@@ -271,7 +360,23 @@ void handleButton() {
   }
 }
 
+// A program on the PC says every 2 seconds that it is listening.
+void heardProgram(Port &p, bool live) {
+  if (&p == &wireless && !approved(ble.computer())) {
+    askApproval = true;
+    p.stream->print("@APPROVE\n");
+    return;
+  }
+  const bool isNew = !p.app;
+  p.live = live;
+  p.heardAt = millis();
+  p.app = true;
+  if (isNew && live) sendStatus();
+  if (isNew && !live) printReport();
+}
+
 void readCommands() {
+  if (!ble.connected()) wireless.app = wireless.sending = askApproval = false;
   for (Port &p : ports) {
     while (p.stream->available()) {
       const char c = p.stream->read();
@@ -281,24 +386,16 @@ void readCommands() {
       }
       p.line[p.len] = 0;
       p.len = 0;
-      const bool live = !strcmp(p.line, "live");
-      if (live || !strcmp(p.line, "app")) {  // push_to_talk.py or mic.ps1, every 2 seconds
-        p.live = live;
-        p.heardAt = millis();
-        if (!p.app) {
-          p.app = true;
-          printReport();
-        }
-      } else if (!strcmp(p.line, "?")) {
-        printReport();
-      }
+      if (!strcmp(p.line, "live")) heardProgram(p, true);  // the app
+      else if (!strcmp(p.line, "app")) heardProgram(p, false);  // mic.ps1
+      else if (!strcmp(p.line, "?")) printReport();
     }
-    if (p.app && millis() - p.heardAt > 8000) p.app = false;
+    if (p.app && millis() - p.heardAt > 8000) p.app = p.live = false;
   }
 }
 
 void checkHardware() {
-  static uint32_t last = 0, lastProblem = 0;
+  static uint32_t last = 0, lastProblem = 0, lastStatus = 0;
   if (recording || capturing || millis() - last < 500) return;
   last = millis();
 
@@ -309,13 +406,19 @@ void checkHardware() {
     lastProblem = millis();
     out.println();
     printMic();
+    lastStatus = 0;
   }
 
   const bool was = batteryOn();
-  batteryVolts = readBattery();
+  batteryVolts = was ? batteryVolts * 0.9f + readBattery() * 0.1f : readBattery();
   if (was != batteryOn()) {
     out.println();
     printBattery();
+    lastStatus = 0;
+  }
+  if (!lastStatus || millis() - lastStatus > 5000) {
+    lastStatus = millis();
+    sendStatus();
   }
 
   char bar[21];
@@ -330,6 +433,7 @@ void setup() {
   Serial0.begin(921600);
   pinMode(PIN_BUTTON, INPUT_PULLUP);
   store.begin("mic-test");
+  store.getBytes("computers", computers, sizeof(computers));
 
   // LED test: red, green, blue, then the battery colour.
   for (uint32_t c : {RED, GREEN, BLUE}) {
@@ -360,6 +464,7 @@ void setup() {
   micCheck.take();
   meter.takeDb();
 
+  ble.begin();
   buttonStuck = digitalRead(PIN_BUTTON) == LOW;
   printReport();
 }
