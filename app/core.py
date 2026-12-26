@@ -289,6 +289,8 @@ class Core:
         return self.running
 
     def _press_enter(self):
+        if self.in_front:
+            raise Problem("Click where the text should go", "This app was in front.")
         press_enter()
         self.tell("activity", "enter")
 

@@ -7,7 +7,7 @@
 Every change on the `main` branch that touches `app/` or `build/` starts [a build](../.github/workflows/build.yml):
 
 1. It runs the tests on Windows and on a Mac.
-2. It packs the app, then lets the packed app turn a real recording into text.
+2. It packs the app, installs it like you do, and lets it turn a real recording into text.
 3. If all of that works on both, the new `.exe` and `.dmg` go to the [download page](https://github.com/chitrang313/push-to-talk-mic/releases). If anything fails, the last working version stays there.
 
 To try a build without publishing it, push to a branch named `build/something`. The files are then on the page of that build, for 5 days.
@@ -35,6 +35,8 @@ The tests:
 ```powershell
 app\.venv\Scripts\python -m unittest discover -s app\tests
 ```
+
+To try out a change in the speech settings, `app/tests/bench.py` measures speed and wrong words. It needs the speech program in `app/engine`.
 
 ## How it is made
 

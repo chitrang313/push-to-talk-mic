@@ -62,7 +62,7 @@ From then on, this computer and this mic also know each other by Bluetooth.
 2. Open the app. The mic starts to blink blue, and the app says **Press the button on your mic**.
 3. Press the button once. That allows this computer. Nobody else can use your mic without pressing its button.
 
-Later the app connects by itself whenever the mic is on. The mic remembers the last 4 computers. If a computer has no Bluetooth, the app asks for the USB cable.
+Later the app connects by itself whenever the mic is on. The mic remembers the last 4 computers, and talks to one at a time. A computer on the cable goes first. If a computer has no Bluetooth, the app asks for the USB cable.
 
 ## 3. Talk
 
@@ -138,7 +138,7 @@ They are at the bottom of the app window.
 
 **Wrong words.** Hold the mic about a hand away from your mouth. Choose your language in the settings.
 
-**The text comes slowly.** Without a graphics card, the computer needs much longer. Say shorter parts.
+**The text comes slowly.** Without a graphics card, the computer needs much longer: from a few seconds to half a minute on a very small one. Say shorter parts.
 
 **Something else.** The app keeps notes about problems, never about what you say, in `log.txt`:
 Windows `%LOCALAPPDATA%\Push-to-talk mic`, Mac `~/Library/Application Support/Push-to-talk mic`.
