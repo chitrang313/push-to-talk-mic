@@ -40,34 +40,40 @@ class Core:
         self.settings, self.tell = settings, tell
         self.jobs = queue.Queue()
         self.running = True
-        self.device = None
         self.engine = None
         self.in_front = False  # the app window itself has the cursor
+        self.renew = False  # let go of the mic and look for it again
         self.no_answers = 0  # Bluetooth saw the mic but could not connect, this many times in a row
         self.no_bluetooth = False
         self.restarting = False  # Bluetooth is being switched off and on
         self.search = None  # the search by Bluetooth that is going on
-        self.air = threading.Lock()
+        self.guard = threading.Lock()  # for self.search
+        self.air = threading.Lock()  # held while Bluetooth connects
         self.not_ours = {}  # USB ports and Bluetooth addresses of other boards, and until when to leave them alone
         self.key = load_key(settings.path.with_name("app.key"))
+        self.threads = [
+            threading.Thread(target=self._work, name="speech", daemon=True),
+            threading.Thread(target=self._connect, name="mic", daemon=True),
+        ]
 
     def start(self):
-        threading.Thread(target=self._work, name="speech", daemon=True).start()
-        threading.Thread(target=self._connect, name="mic", daemon=True).start()
+        for thread in self.threads:
+            thread.start()
 
     def stop(self):
+        """Leaves nothing behind: the mic is free again, and the speech program is gone."""
         self.running = False
-        if self.device:
-            self.device.close()
         if self.engine:
             self.engine.stop()
+        if self.threads[1].is_alive():
+            self.threads[1].join(3)  # this thread lets go of the mic itself
 
     def reconnect(self):
         """Look for the mic again, after a change in the settings."""
         self.not_ours.clear()
-        self.search, self.no_answers, self.no_bluetooth = None, 0, False
-        if self.device:
-            self.device.close()
+        self.no_answers, self.no_bluetooth = 0, False
+        self._forget_search()
+        self.renew = True
 
     def forget_mic(self):
         """The next mic that is found may be a new one."""
@@ -78,7 +84,8 @@ class Core:
         """Only when the user asks for it: it disconnects all Bluetooth devices for a moment."""
         if self.restarting:
             return
-        self.restarting, self.search, self.no_answers = True, None, 0
+        self.restarting, self.no_answers = True, 0
+        self._forget_search()
         self.tell("connection", "restarting")
         threading.Thread(target=self._restart_bluetooth, name="restart", daemon=True).start()
 
@@ -92,22 +99,25 @@ class Core:
     # ---------- The mic ----------
     def _connect(self):
         while self.running:
-            self.device = self._find()
-            if not self.device:
-                continue
+            device = None
             try:
-                self._listen(self.device)
+                device = self._find()
+                if device:
+                    self._listen(device)
             except Lost as error:
                 log.info("lost: %s", error)
             except Exception:  # whatever happens, look for the mic again
-                log.exception("listening failed")
+                log.exception("the mic")
+                time.sleep(1)
             finally:
-                self.device.close()
-                self.device = None
+                if device:
+                    device.close()
+        self._forget_search()
         log.info("stopped")
 
     def _find(self):
         """One quick look at USB, while Bluetooth searches on the side. So a cable is seen at once."""
+        self.renew = False  # before reading the settings, so a change right now is not missed
         way = self.settings["connect"]
         usb_busy = False
         if way != "bluetooth":
@@ -115,7 +125,9 @@ class Core:
                 if port in self._others():
                     continue
                 try:
-                    return UsbDevice(port, self.key)
+                    device = UsbDevice(port, self.key)
+                    self._forget_search()
+                    return device
                 except Busy:
                     usb_busy = True
                 except Lost as error:
@@ -141,18 +153,19 @@ class Core:
 
     def _search(self):
         """Gives the mic if Bluetooth has found it by now."""
-        if not self.search:
-            self.search = Future()
-            threading.Thread(target=self._search_air, args=(self.search,), name="search", daemon=True).start()
-        search = self.search
+        with self.guard:
+            search = self.search
+            if not search:
+                search = self.search = Future()
+                threading.Thread(target=self._search_air, args=(search,), name="search", daemon=True).start()
         wait([search], LOOK_SECONDS)
-        if not search.done():
-            return None
-        self.search = None
+        with self.guard:
+            if search is not self.search or not search.done():
+                return None
+            self.search = None
         self.no_bluetooth = False
         try:
             device = search.result()
-            self.settings["mic"] = device.key.hex()
             self.no_answers = 0
             return device
         except NoAnswer as error:
@@ -165,20 +178,31 @@ class Core:
             self.not_ours[str(error)] = time.monotonic() + 60
         except Lost as error:
             log.info("bluetooth: %s", error)
+            self.no_answers = 0  # it did not even see the mic, so that is not a fault of Bluetooth
         return None
 
     def _search_air(self, search):
         with self.air:  # two connections at once would disturb each other
+            if search is not self.search:
+                return
             try:
                 device = BluetoothDevice(self.key, bytes.fromhex(self.settings["mic"]), self._others())
             except Exception as error:
                 search.set_exception(error)
                 return
-            if search is not self.search or self.device:  # too late, there is a cable now
+            with self.guard:
+                wanted = search is self.search
+                if wanted:
+                    search.set_result(device)
+            if not wanted:
                 device.close()
-                search.set_exception(Lost("not needed any more"))
-            else:
-                search.set_result(device)
+
+    def _forget_search(self):
+        """Whatever Bluetooth still finds is not needed any more."""
+        with self.guard:
+            search, self.search = self.search, None
+        if search and search.done() and not search.exception():
+            threading.Thread(target=search.result().close, daemon=True).start()
 
     def _others(self):
         now = time.monotonic()
@@ -188,7 +212,7 @@ class Core:
         link = Link()
         known = False  # it has answered like our mic
         began = heard = said = time.monotonic()
-        while self.running:
+        while self.running and not self.renew:
             now = time.monotonic()
             if now - said >= HELLO_SECONDS:
                 device.hello()
@@ -202,6 +226,8 @@ class Core:
                 if not known:
                     known = True
                     self.tell("connection", device.kind)
+                if event == "status" and device.kind == "Bluetooth":  # it sends this only to an app it has allowed
+                    self.settings["mic"] = device.key.hex()
                 self._heard(event, value)
             if not known and now - began > NOT_OURS_SECONDS and device.kind == "USB":
                 self.not_ours[device.name] = now + 60
@@ -228,17 +254,12 @@ class Core:
     # ---------- Speech to text ----------
     def _work(self):
         """Handles recordings and Enter one by one, in the order they happened."""
-        while self.running and not self.engine:
-            self.tell("activity", "starting")
-            try:
-                model = speech.find_model() or speech.download_model(lambda part: self.tell("download", part))
-                self.tell("activity", "starting")
-                self.engine = speech.start_whisper(model, self.settings["language"])
-            except Problem as error:
-                self.tell("problem", (error.title, error.fix))
-                time.sleep(RETRY_SECONDS)
+        while not self._start_speech():
+            time.sleep(RETRY_SECONDS)
+            if not self.running:
+                return
         self.tell("activity", "ready")
-        while True:
+        while self.running:
             job, sound = self.jobs.get()
             try:
                 self._press_enter() if job == "enter" else self._convert(sound)
@@ -247,6 +268,25 @@ class Core:
             except Exception as error:  # one bad recording must not stop the app
                 log.exception("job failed")
                 self.tell("problem", ("That recording did not work", f"{type(error).__name__}. Please say it again."))
+
+    def _start_speech(self):
+        self.tell("activity", "starting")
+        try:
+            model = speech.find_model() or speech.download_model(lambda part: self.tell("download", part))
+            self.tell("activity", "starting")
+            speech.start_whisper(model, self.settings["language"], self._use)
+            return True
+        except Problem as error:
+            self.tell("problem", (error.title, error.fix))
+        except Exception as error:
+            log.exception("speech did not start")
+            self.tell("problem", ("Speech to text did not start", f"{type(error).__name__}. The app tries again soon."))
+        return False
+
+    def _use(self, engine):
+        """Knows the engine before it starts, so it can always be stopped. False if the app is closing."""
+        self.engine = engine
+        return self.running
 
     def _press_enter(self):
         press_enter()

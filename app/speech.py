@@ -33,6 +33,9 @@ MODEL_SHA256 = "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2
 SHORTEST = 0.3  # seconds
 QUIET_DB = -46  # anything quieter than this has no speech in it
 STEADY_DB = 8  # speech goes up and down by 15 dB and more, a fan or an empty room by less than 5
+# Whisper normally works through 30 seconds, however short you talk. Less gives the same words sooner. But with only
+# 5 seconds more than your speech it makes more mistakes in Hindi, and with less than 10 in all it writes "Yes. Yes."
+SPARE_SECONDS, LEAST_SECONDS = 9, 15
 HERE = Path(getattr(sys, "_MEIPASS", Path(__file__).parent))  # where a packed app keeps its parts
 HIDDEN = {"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform == "win32" else {}
 
@@ -117,13 +120,41 @@ def download_model(progress, folder=FOLDER, url=MODEL_URL, sha256=MODEL_SHA256):
 
 
 # ---------- Whisper ----------
+def end_with_app(process):
+    """Windows ends this process when the app ends, even if the app crashes or is stopped in the Task Manager."""
+    if sys.platform != "win32":
+        return
+    import ctypes
+    from ctypes import wintypes
+
+    class Limits(ctypes.Structure):  # JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+        _fields_ = [
+            ("times", ctypes.c_int64 * 2), ("flags", wintypes.DWORD), ("sizes", ctypes.c_size_t * 2),
+            ("processes", wintypes.DWORD), ("affinity", ctypes.c_size_t), ("classes", wintypes.DWORD * 2),
+            ("io", ctypes.c_uint64 * 6), ("memory", ctypes.c_size_t * 4),
+        ]  # fmt: skip
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateJobObjectW.restype = wintypes.HANDLE
+    kernel.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
+    kernel.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD]
+    kernel.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    job = kernel.CreateJobObjectW(None, None)  # Windows closes it when the app ends
+    limits = Limits(flags=0x2000)  # end everything in it when it is closed
+    if not (
+        kernel.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits))
+        and kernel.AssignProcessToJobObject(job, int(process._handle))
+    ):
+        log.warning("the speech program may outlive the app: error %s", ctypes.get_last_error())
+
+
 class WhisperServer:
     """whisper.cpp's own server. The model stays loaded, so every text comes quickly."""
 
     def __init__(self, program, model, *options):
         self.program, self.model, self.options = program, model, options
         self.process = None
-        self.listen_to = None  # how much sound Whisper looks at, 50 for each second. Normally always 30 seconds
+        self.over = False
         with socket.socket() as free:
             free.bind(("127.0.0.1", 0))  # only this computer can reach it
             self.port = free.getsockname()[1]
@@ -137,6 +168,9 @@ class WhisperServer:
             stdin=subprocess.DEVNULL, stdout=notes, stderr=notes, **HIDDEN,
         )  # fmt: skip
         notes.close()
+        end_with_app(self.process)
+        if self.over:  # the app was closed just now
+            self.stop()
         end = time.monotonic() + 120
         while time.monotonic() < end:
             if self.process.poll() is not None:
@@ -149,12 +183,11 @@ class WhisperServer:
         raise Problem(NO_WHISPER, "It took too long to load.")
 
     def text(self, sound, language):
-        if self.process.poll() is not None:
+        if self.process.poll() is not None and not self.over:
             self.start()
         edge = "push-to-talk"
-        fields = {"response_format": "json", "language": language, "temperature": "0.0"}
-        if self.listen_to:
-            fields["audio_ctx"] = str(self.listen_to(len(sound) / 2 / RATE))
+        seconds = min(30, max(LEAST_SECONDS, len(sound) / 2 / RATE + SPARE_SECONDS))
+        fields = {"response_format": "json", "language": language, "temperature": "0.0", "audio_ctx": round(seconds * 50)}
         body = b"".join(
             f'--{edge}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode() for name, value in fields.items()
         )
@@ -173,6 +206,7 @@ class WhisperServer:
         return answer["text"]
 
     def stop(self):
+        self.over = True
         if self.process and self.process.poll() is None:
             self.process.kill()
             self.process.wait()
@@ -232,10 +266,15 @@ def engines(model):
         yield WhisperServer(server, model, "--no-gpu")
 
 
-def start_whisper(model, language):
-    """Starts Whisper and lets it work once, so your first text is as quick as the next ones."""
+def start_whisper(model, language, use=lambda engine: True):
+    """Starts Whisper and lets it work once, so your first text is as quick as the next ones.
+
+    use(engine) gets each one before it starts. If it says no, nothing starts any more.
+    """
     problem = Problem(NO_WHISPER, "A part of the app is missing. Install it again.")
     for engine in engines(model):
+        if not use(engine):
+            break
         try:
             engine.start()
             engine.text(bytes(RATE * 2), language)

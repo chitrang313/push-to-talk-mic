@@ -31,17 +31,18 @@ class BleLink : public Stream, BLECharacteristicCallbacks {
     advertising->addServiceUUID(BLE_SERVICE);
     advertising->setScanResponse(true);
     secret.begin(store);
-    keepVisible();
+    keepVisible(true);
   }
 
-  // Call this often. A PC can find the board only while no PC is connected. After a link ends the board
+  // Call this often. A PC can find the board only while no PC is connected, here or by cable (then wanted
+  // is false). After a link ends the board
   // stays hidden for a moment: some Bluetooth adapters hang if they connect again in the same instant.
   // The library alone does not manage this. It shows the board while an older adapter is still connected.
-  void keepVisible() {
+  void keepVisible(bool wanted) {
     bool linked = false;
     for (int i = 0; i <= CONFIG_BT_NIMBLE_MAX_CONNECTIONS; i++) linked |= ble_gap_conn_find(i, nullptr) == 0;
     if (linked) lastLinked = millis();
-    const bool show = !linked && (!lastLinked || millis() - lastLinked > 400);
+    const bool show = wanted && !linked && (!lastLinked || millis() - lastLinked > 400);
     if (show == (bool)ble_gap_adv_active()) return;
     if (show) BLEDevice::startAdvertising();
     else BLEDevice::stopAdvertising();
@@ -50,13 +51,21 @@ class BleLink : public Stream, BLECharacteristicCallbacks {
   // Connected to an app that has spoken. Asks the radio itself, so it is never out of date.
   bool connected() const { return link >= 0 && ble_gap_conn_find(link, nullptr) == 0; }
 
+  // Ends the link.
+  void drop() {
+    if (connected()) ble_gap_terminate(link, BLE_ERR_REM_USER_CONN_TERM);
+  }
+
   // Which app is connected: 32 bytes, or nothing until it has proven who it is.
   const uint8_t *app() const { return connected() ? secret.app() : nullptr; }
 
   const uint8_t *board() const { return secret.board(); }
 
-  // How much one packet can carry.
-  size_t biggestPacket() const { return min(link < 0 ? 100 : ble_att_mtu(link) - 3, 495) - Secret::EXTRA; }
+  // How much one packet can carry. 0 if there is no link any more.
+  size_t biggestPacket() const {
+    const int room = link < 0 ? 0 : ble_att_mtu(link) - 3;
+    return room < 100 ? 0 : min(room, 495) - Secret::EXTRA;
+  }
 
   // Sends one packet. False means busy: nothing was sent, try again soon.
   bool send(const uint8_t *data, size_t len) {

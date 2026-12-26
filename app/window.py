@@ -95,6 +95,9 @@ class Window:
         self._build()
         self.core = core_factory(lambda event, value: self.news.put((event, value)))
         root.protocol("WM_DELETE_WINDOW", self.close)
+        if sys.platform == "darwin":
+            root.createcommand("::tk::mac::Quit", self.close)
+            root.createcommand("::tk::mac::ReopenApplication", root.deiconify)
         root.bind("<FocusIn>", lambda _: self._in_front(True))
         root.bind("<FocusOut>", lambda _: self._in_front(False))
 
@@ -307,9 +310,12 @@ class Window:
         else:
             self.root.deiconify()
         self._tick()
-        self.root.mainloop()
+        try:
+            self.root.mainloop()
+        finally:  # also after Quit in the menu of a Mac
+            self.core.stop()
 
     def close(self):
-        self.root.withdraw()
-        self.core.stop()
-        self.root.destroy()
+        self.root.withdraw()  # the rest may take a moment
+        self.root.update_idletasks()
+        self.root.quit()

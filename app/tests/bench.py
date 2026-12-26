@@ -41,29 +41,20 @@ def samples(files):
             yield file.stem, file.with_suffix(".txt").read_text("utf-8"), sound.readframes(sound.getnframes())
 
 
-# With only 2.5 s more than the speech, Whisper writes short sentences twice.
-RULES = {
-    "30 seconds always": None,
-    "speech + 9 s": lambda seconds: min(1500, int(seconds * 50) + 450),
-    "speech + 7 s": lambda seconds: min(1500, int(seconds * 50) + 350),
-    "speech + 5 s": lambda seconds: min(1500, int(seconds * 50) + 250),
-}
-
 if __name__ == "__main__":
     language = sys.argv[1] if len(sys.argv) > 1 else "en"
     files = [Path(f) for f in sys.argv[2:]] or [Path(__file__).parent / f"speech_{n}.wav" for n in ("short", "medium", "long")]
     engine = next(e for e in speech.engines(speech.find_model()) if isinstance(e, speech.WhisperServer))
     engine.start()
     engine.text(bytes(32000), language)
-    for rule, listen_to in RULES.items():
-        engine.listen_to = listen_to
-        total = 0
+    for speech.LEAST_SECONDS in (30, 20, 15, 12):
+        rule, total = f"at least {speech.LEAST_SECONDS} s", 0
         for name, said, sound in samples(files):
             for kind, change in (("clean", bytes), ("quiet in noise", quiet_in_noise)):
                 start = time.perf_counter()
                 heard = " ".join(engine.text(change(sound), language).split())
                 wrong = wrong_words(said, heard)
                 total += wrong
-                print(f"{rule:18} {name:14}{kind:15}{time.perf_counter() - start:6.1f} s  {wrong} wrong", heard if wrong else "", flush=True)
-        print(f"{rule:18} TOTAL {total} wrong\n", flush=True)
+                print(f"{rule:15} {name:14}{kind:15}{time.perf_counter() - start:6.1f} s  {wrong} wrong", heard if wrong else "", flush=True)
+        print(f"{rule:15} TOTAL {total} wrong\n", flush=True)
     engine.stop()

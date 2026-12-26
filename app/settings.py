@@ -1,11 +1,13 @@
 """Remembers your choices and where the app keeps its files."""
 
 import json
+import logging
 import os
 import sys
 from pathlib import Path
 
 NAME = "Push-to-talk mic"
+log = logging.getLogger(__name__)
 
 if sys.platform == "win32":
     FOLDER = Path(os.environ.get("LOCALAPPDATA", Path.home())) / NAME
@@ -34,10 +36,13 @@ class Settings:
         if self.values[key] == value:
             return
         self.values[key] = value
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        new = self.path.with_suffix(".new")
-        new.write_text(json.dumps(self.values, indent=2), "utf-8")
-        new.replace(self.path)  # never leaves a half-written file
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            new = self.path.with_suffix(".new")
+            new.write_text(json.dumps(self.values, indent=2), "utf-8")
+            new.replace(self.path)  # never leaves a half-written file
+        except OSError as error:  # a virus scanner may hold it. The choice works until the app is closed
+            log.warning("settings not saved: %s", error)
 
 
 # ---------- Open when the computer starts ----------

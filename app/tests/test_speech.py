@@ -1,6 +1,7 @@
 import hashlib
 import http.server
 import random
+import subprocess
 import sys
 import tempfile
 import threading
@@ -44,6 +45,19 @@ class SoundTest(unittest.TestCase):
             self.assertEqual(speech.speech_only(text), "", text)
         for text in ("Hello.", "मुझे कल सुबह उठना है।", "Press (twice) for Enter", "42"):
             self.assertEqual(speech.speech_only(f"  {text}\n"), text)
+
+
+@unittest.skipUnless(sys.platform == "win32", "Windows only")
+class EndTogether(unittest.TestCase):
+    def test_the_speech_program_ends_when_the_app_crashes(self):
+        app = (
+            "import subprocess, sys, os; sys.path.insert(0, sys.argv[1]); import speech\n"
+            "child = subprocess.Popen([sys.executable, '-c', 'import time; print(1, flush=True); time.sleep(20)'])\n"
+            "speech.end_with_app(child); os._exit(1)"
+        )
+        start = time.monotonic()  # the pipe stays open for as long as the child runs
+        subprocess.run([sys.executable, "-c", app, str(Path(speech.__file__).parent)], stdout=subprocess.PIPE)
+        self.assertLess(time.monotonic() - start, 10)
 
 
 class Website(http.server.BaseHTTPRequestHandler):

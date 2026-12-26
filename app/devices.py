@@ -75,6 +75,10 @@ class UsbDevice:
             raise Lost(str(error)) from None
 
     def close(self):
+        try:
+            self.port.write(b"bye\n")  # the mic shows up by Bluetooth again at once
+        except (serial.SerialException, OSError):
+            pass
         self.port.close()
 
 

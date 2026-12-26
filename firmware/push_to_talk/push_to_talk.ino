@@ -73,6 +73,9 @@ struct Port {
 } ports[3] = {{&HWCDCSerial}, {&Serial0}, {&ble}};
 Port &wireless = ports[2];
 
+// The cable goes first. The mic talks to one computer at a time.
+bool cableApp() { return (ports[0].app && ports[0].live) || (ports[1].app && ports[1].live); }
+
 bool pcReady() { return ports[0].app || ports[1].app || ports[2].app; }
 
 // Text for people. It goes to both USB sockets, but not where the app is listening.
@@ -95,6 +98,7 @@ void tellApp(const char *message) {
 // ---------- Apps that may use the mic over Bluetooth ----------
 uint8_t apps[4][Secret::KEY] = {};  // the newest first
 bool askApproval = false;           // a new app waits for a press of the button
+uint32_t askedAt = 0;
 
 bool approved(const uint8_t *app) {
   for (const auto &known : apps) {
@@ -229,7 +233,7 @@ void startLive() {
     p.sending = p.app && p.live;
     p.sent = p.bytes = p.crc = 0;
     p.squeezer = Squeezer();
-    if (p.sending) p.stream->print(&p == &wireless ? "@START SQUEEZED\n" : "\n@START\n");
+    if (p.sending) p.sending = p.stream->print(&p == &wireless ? "@START SQUEEZED\n" : "\n@START\n") > 0;
   }
 }
 
@@ -248,7 +252,12 @@ void sendByCable(Port &p, size_t upTo) {
 void sendByAir(Port &p, size_t upTo) {
   const size_t waiting = (upTo - p.sent) & ~1u;
   if (waiting < 464 && recording) return;  // fill the packet: 464 samples are 29 ms
-  const size_t bytes = min(waiting / 2, ble.biggestPacket() - 8);
+  const size_t room = ble.biggestPacket();
+  if (!room) {  // out of reach
+    p.sending = false;
+    return;
+  }
+  const size_t bytes = min(waiting / 2, room - 8);
   uint8_t packet[512];
   const size_t head = sprintf((char *)packet, "@Q %u\n", (unsigned)bytes);
   Squeezer next = p.squeezer;
@@ -278,7 +287,9 @@ void finishLive() {
       if (p.sent == before) delay(2);  // Bluetooth was busy
       if (millis() - start > 8000) p.sending = false;
     }
-    if (p.sending) p.stream->printf("@END %u %08X\n", (unsigned)p.bytes, (unsigned)p.crc);
+    while (p.sending && !p.stream->printf("@END %u %08X\n", (unsigned)p.bytes, (unsigned)p.crc)) {
+      if (millis() - start > 8000 || (&p == &wireless && !ble.connected())) break;
+    }
     p.sending = false;
   }
 }
@@ -327,6 +338,7 @@ void handleButton() {
   switch (button.update(down, millis())) {
     case Press::Down:
       if (askApproval) {
+        if (millis() - askedAt < 1000) break;  // you wanted to talk, and had no time to see the question
         approve(ble.app());
         askApproval = false;
         flash(GREEN, 2);
@@ -366,7 +378,9 @@ void handleButton() {
 
 // A program on the PC says every 2 seconds that it is listening.
 void heardProgram(Port &p, bool live) {
+  if (&p == &wireless && cableApp()) return;
   if (&p == &wireless && !approved(ble.app())) {
+    if (!askApproval) askedAt = millis();
     askApproval = true;
     p.stream->print("@APPROVE\n");
     return;
@@ -375,6 +389,10 @@ void heardProgram(Port &p, bool live) {
   p.live = live;
   p.heardAt = millis();
   p.app = true;
+  if (&p != &wireless && live && ble.connected()) {
+    ble.drop();
+    wireless.app = wireless.sending = askApproval = false;
+  }
   if (isNew && live) sendStatus();
   if (isNew && !live) printReport();
 }
@@ -406,6 +424,7 @@ void readCommands() {
       if (!strcmp(p.line, "live")) heardProgram(p, true);  // the app
       else if (!strcmp(p.line, "app")) heardProgram(p, false);  // mic.ps1
       else if (!strcmp(p.line, "status")) sendStatus();
+      else if (!strcmp(p.line, "bye")) p.app = p.live = false;  // the app closed
       else if (!strncmp(p.line, "key ", 4) && &p != &wireless) swapKeys(p);
       else if (!strcmp(p.line, "?")) printReport();
     }
@@ -496,6 +515,6 @@ void loop() {
     for (Port &p : ports) sendLive(p, soundLen - CLICK);
   }
   checkHardware();
-  ble.keepVisible();
+  ble.keepVisible(!cableApp());
   updateLed();
 }
