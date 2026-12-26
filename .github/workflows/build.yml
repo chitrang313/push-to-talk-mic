@@ -1,0 +1,133 @@
+# Tests the app, builds it for Windows and Mac, checks that both really turn speech into text,
+# and puts them on the Releases page. Runs for every change on main that touches the app.
+# A branch named build/something does the same without a release.
+name: Build the apps
+
+on:
+  push:
+    branches: [main, "build/**"]
+    paths: ["app/**", "build/**", ".github/workflows/build.yml"]
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  APP_VERSION: 1.0.${{ github.run_number }}
+  WHISPER: b5907
+  MODEL: ggml-large-v3-turbo-q5_0.bin
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { os: windows-latest, name: Windows, file: Push-to-talk-mic-Windows.exe }
+          - { os: macos-15, name: Mac, file: Push-to-talk-mic-Mac.dmg }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    defaults:
+      run: { shell: bash }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.13" }
+      - name: Test the app
+        run: |
+          pip install -r app/requirements.txt pyinstaller==6.*
+          python -m unittest discover -s app/tests -v
+
+      # The speech program, whisper.cpp. It takes long to build, so it is kept for the next time.
+      - id: engine
+        uses: actions/cache@v4
+        with:
+          path: app/engine
+          key: engine-${{ matrix.name }}-${{ env.WHISPER }}-1
+      - if: steps.engine.outputs.cache-hit != 'true'
+        uses: actions/checkout@v4
+        with: { repository: ggml-org/whisper.cpp, ref: "${{ env.WHISPER }}", path: whisper }
+      - name: Get the Vulkan tools
+        if: steps.engine.outputs.cache-hit != 'true' && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $version = "1.4.313.2"
+          curl.exe -sSfo "$env:RUNNER_TEMP/vulkan.exe" -L "https://sdk.lunarg.com/sdk/download/$version/windows/vulkansdk-windows-X64-$version.exe"
+          Start-Process -Wait "$env:RUNNER_TEMP/vulkan.exe" "--accept-licenses --default-answer --confirm-command install"
+          "VULKAN_SDK=C:\VulkanSDK\$version" >> $env:GITHUB_ENV
+      - name: Build the speech program (Windows)
+        if: steps.engine.outputs.cache-hit != 'true' && runner.os == 'Windows'
+        run: |
+          cmake -S whisper -B whisper/out -A x64 -DBUILD_SHARED_LIBS=ON -DGGML_BACKEND_DL=ON -DGGML_NATIVE=OFF \
+            -DGGML_CPU_ALL_VARIANTS=ON -DGGML_OPENMP=OFF -DGGML_VULKAN=ON -DWHISPER_BUILD_TESTS=OFF
+          cmake --build whisper/out --config Release -j 4
+          mkdir -p app/engine
+          cp whisper/out/bin/Release/whisper-server.exe whisper/out/bin/Release/{whisper,ggml}*.dll app/engine/
+          redist=$(ls -d "/c/Program Files/Microsoft Visual Studio/"*/*/VC/Redist/MSVC/*/x64/Microsoft.VC14*.CRT | tail -1)
+          cp "$redist"/{msvcp140,vcruntime140,vcruntime140_1}.dll app/engine/
+      - name: Build the speech program (Mac)
+        if: steps.engine.outputs.cache-hit != 'true' && runner.os == 'macOS'
+        run: |
+          cmake -S whisper -B whisper/out -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF \
+            -DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 -DWHISPER_BUILD_TESTS=OFF
+          cmake --build whisper/out --target whisper-server -j 4
+          mkdir -p app/engine && cp whisper/out/bin/whisper-server app/engine/
+      - run: ls -la app/engine
+
+      - name: Pack the app
+        run: python -m PyInstaller --noconfirm build/app.spec
+
+      # Does the packed app work? It must understand a real recording.
+      - id: model
+        uses: actions/cache@v4
+        with: { path: model, key: "${{ env.MODEL }}", enableCrossOsArchive: true }
+      - if: steps.model.outputs.cache-hit != 'true'
+        run: mkdir -p model && curl -sSfL --retry 5 -o "model/$MODEL" "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/$MODEL"
+      - name: Check the packed app with a real recording
+        env: { PYTHONUTF8: "1" }
+        run: |
+          export PTT_MODEL="$PWD/model/$MODEL"
+          app="dist/Push-to-talk mic/Push-to-talk mic.exe"
+          [ "$RUNNER_OS" = macOS ] && app="dist/Push-to-talk mic.app/Contents/MacOS/Push-to-talk mic"
+          "$app" --check app/tests/speech.wav result.txt || true
+          cat result.txt
+          grep -i "wiring diagram" result.txt
+
+      - name: Make the installer (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          & $iscc /Q build\windows.iss
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Make the disk image (Mac)
+        if: runner.os == 'macOS'
+        run: |
+          mkdir image && cp -R "dist/Push-to-talk mic.app" image/ && ln -s /Applications image/Applications
+          for i in 1 2 3; do
+            hdiutil create -volname "Push-to-talk mic" -srcfolder image -ov -format UDZO "dist/${{ matrix.file }}" && break || sleep 5
+          done
+      - uses: actions/upload-artifact@v4
+        with: { name: "${{ matrix.name }}", path: "dist/${{ matrix.file }}", if-no-files-found: error, retention-days: 5, compression-level: 0 }
+
+  release:
+    if: github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { merge-multiple: true }
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          CHANGE: ${{ github.event.head_commit.message }}
+        run: |
+          printf '%s\n' "**Windows:** Push-to-talk-mic-Windows.exe" "**Mac (Apple M1 or newer):** Push-to-talk-mic-Mac.dmg" "" \
+            "The guide on the front page shows how to install it." "" "Newest change: ${CHANGE%%$'\n'*}" > notes.md
+          gh release create "v$APP_VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Push-to-talk mic $APP_VERSION" \
+            --notes-file notes.md --latest Push-to-talk-mic-Windows.exe Push-to-talk-mic-Mac.dmg

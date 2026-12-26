@@ -11,3 +11,8 @@ firmware/backup/
 # Old drafts
 usb-test/
 wiring/xiao-version.html
+
+# Made by the build
+app/engine/
+/dist/
+/build/app/

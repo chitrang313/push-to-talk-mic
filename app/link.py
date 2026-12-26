@@ -71,7 +71,7 @@ class Link:
         events = []
         while True:
             if self.want:
-                if not self.data:
+                if len(self.data) < self.want:
                     return events
                 self._piece(events)
                 continue
@@ -87,8 +87,8 @@ class Link:
 
     def _piece(self, events):
         piece = bytes(self.data[: self.want])
-        del self.data[: len(piece)]
-        self.want -= len(piece)
+        del self.data[: self.want]
+        self.want = 0
         if self.sound is None:
             return  # connected in the middle of a recording
         self.size += len(piece)

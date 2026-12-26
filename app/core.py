@@ -1,0 +1,201 @@
+"""Everything except the window: finds the mic, listens, converts and types.
+
+It reports what happens by calling tell(event, value):
+
+connection  "Bluetooth", "USB", "searching", "no bluetooth", "bluetooth stuck", "usb busy"
+activity    "starting", "ready", "listening", "converting", "typed", "enter", "nothing", "approve"
+level       0 to 1, how loud you talk
+status      (mic, battery volts)
+text        (what you said, seconds it took)
+problem     (what is wrong, how to fix it)
+download    0 to 1, only at the very first start
+"""
+
+import logging
+import queue
+import threading
+import time
+
+import devices
+import speech
+from devices import BluetoothDevice, Busy, Lost, NoAnswer, NoBluetooth, UsbDevice, usb_ports
+from keyboard import SAVED, press_enter, type_text
+from link import Link
+from problem import Problem
+
+log = logging.getLogger(__name__)
+
+HELLO_SECONDS = 2  # the mic stops sending to an app that is silent for 8 seconds
+SILENT_SECONDS = 12  # the mic says something every 5 seconds
+NOT_OURS_SECONDS = 4  # another ESP32 board does not answer like the mic
+RETRY_SECONDS = 15
+
+
+class Core:
+    def __init__(self, settings, tell):
+        self.settings, self.tell = settings, tell
+        self.jobs = queue.Queue()
+        self.running = True
+        self.device = None
+        self.engine = None
+        self.in_front = False  # the app window itself has the cursor
+        self.no_answers = 0  # Bluetooth saw the mic but could not connect, this many times in a row
+        self.restart = False  # Bluetooth, before the next search
+        self.not_ours = {}  # USB ports of other boards, and until when to leave them alone
+
+    def start(self):
+        threading.Thread(target=self._work, name="speech", daemon=True).start()
+        threading.Thread(target=self._connect, name="mic", daemon=True).start()
+
+    def stop(self):
+        self.running = False
+        if self.device:
+            self.device.close()
+        if self.engine:
+            self.engine.stop()
+
+    def reconnect(self):
+        """Look for the mic again, after a change in the settings."""
+        self.not_ours.clear()
+        if self.device:
+            self.device.close()
+
+    def restart_bluetooth(self):
+        self.restart = True
+
+    # ---------- The mic ----------
+    def _connect(self):
+        while self.running:
+            self.device = self._find()
+            if not self.device:
+                continue
+            try:
+                self._listen(self.device)
+            except Lost as error:
+                log.info("lost: %s", error)
+            except Exception:  # whatever happens, look for the mic again
+                log.exception("listening failed")
+            finally:
+                self.device.close()
+                self.device = None
+        log.info("stopped")
+
+    def _find(self):
+        way = self.settings["connect"]
+        state = "searching"
+        if way != "bluetooth":
+            for port in usb_ports():
+                if self.not_ours.get(port, 0) > time.monotonic():
+                    continue
+                try:
+                    return UsbDevice(port)
+                except Busy:
+                    state = "usb busy"
+                except Lost as error:
+                    log.info("%s: %s", port, error)
+        if way != "usb":
+            try:
+                device = BluetoothDevice(self.settings["mic"])
+                self.settings["mic"] = device.name
+                self.no_answers = 0
+                return device
+            except NoAnswer as error:
+                log.info("bluetooth, no answer: %s", error)
+                self.no_answers += 1
+            except NoBluetooth:
+                state = "no bluetooth"
+            except Lost as error:
+                log.info("bluetooth: %s", error)
+        if self.restart:
+            self.restart, self.no_answers = False, 0
+            try:
+                devices.restart_bluetooth()
+            except (Lost, NoBluetooth) as error:
+                log.warning("restart: %s", error)
+        if self.no_answers > 1 and state == "searching":
+            state = "bluetooth stuck"
+        self.tell("connection", state)
+        time.sleep(0.5 if way == "auto" else 1)
+        return None
+
+    def _listen(self, device):
+        link = Link()
+        known = False  # it has answered like our mic
+        began = heard = said = time.monotonic()
+        while self.running:
+            now = time.monotonic()
+            if now - said >= HELLO_SECONDS:
+                device.hello()
+                said = now
+            data = device.read()
+            if data:
+                heard = now
+            elif now - heard > SILENT_SECONDS:
+                raise Lost("silent")
+            for event, value in link.feed(data):
+                if not known:
+                    known = True
+                    self.tell("connection", device.kind)
+                self._heard(event, value)
+            if not known and now - began > NOT_OURS_SECONDS and device.kind == "USB":
+                self.not_ours[device.name] = now + 60
+                raise Lost("not the mic")
+
+    def _heard(self, event, value):
+        if event == "piece":
+            self.tell("level", max(0.0, min(1.0, (max(speech.loudness(value)) + 50) / 40)))
+        elif event == "start":
+            self.tell("activity", "listening")
+        elif event == "sound":
+            self.jobs.put(("sound", value))
+        elif event == "enter":
+            self.jobs.put(("enter", None))
+        elif event == "approve":
+            self.tell("activity", "approve")
+        elif event == "status":
+            self.tell("status", value)
+        elif event == "damaged":
+            self.tell("problem", ("The recording did not arrive complete", "Please say it again."))
+
+    # ---------- Speech to text ----------
+    def _work(self):
+        """Handles recordings and Enter one by one, in the order they happened."""
+        while self.running and not self.engine:
+            self.tell("activity", "starting")
+            try:
+                model = speech.find_model() or speech.download_model(lambda part: self.tell("download", part))
+                self.tell("activity", "starting")
+                self.engine = speech.start_whisper(model, self.settings["language"])
+            except Problem as error:
+                self.tell("problem", (error.title, error.fix))
+                time.sleep(RETRY_SECONDS)
+        self.tell("activity", "ready")
+        while True:
+            job, sound = self.jobs.get()
+            try:
+                self._press_enter() if job == "enter" else self._convert(sound)
+            except Problem as error:
+                self.tell("problem", (error.title, error.fix))
+            except Exception as error:  # one bad recording must not stop the app
+                log.exception("job failed")
+                self.tell("problem", ("That recording did not work", f"{type(error).__name__}. Please say it again."))
+
+    def _press_enter(self):
+        press_enter()
+        self.tell("activity", "enter")
+
+    def _convert(self, sound):
+        start = time.perf_counter()
+        if not speech.has_speech(sound):
+            self.tell("activity", "nothing")
+            return
+        self.tell("activity", "converting")
+        text = speech.speech_only(self.engine.text(sound, self.settings["language"]))
+        if not text:
+            self.tell("activity", "nothing")
+            return
+        self.tell("text", (text, time.perf_counter() - start))
+        if self.in_front:
+            raise Problem("Click where the text should go", "This app was in front. " + SAVED)
+        type_text(text + " ")
+        self.tell("activity", "typed")

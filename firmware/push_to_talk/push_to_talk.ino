@@ -388,6 +388,7 @@ void readCommands() {
       p.len = 0;
       if (!strcmp(p.line, "live")) heardProgram(p, true);  // the app
       else if (!strcmp(p.line, "app")) heardProgram(p, false);  // mic.ps1
+      else if (!strcmp(p.line, "status")) sendStatus();
       else if (!strcmp(p.line, "?")) printReport();
     }
     if (p.app && millis() - p.heardAt > 8000) p.app = p.live = false;
@@ -477,5 +478,6 @@ void loop() {
     for (Port &p : ports) sendLive(p, soundLen - CLICK);
   }
   checkHardware();
+  ble.keepVisible();
   updateLed();
 }

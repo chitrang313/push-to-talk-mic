@@ -19,9 +19,7 @@ class BleLink : public Stream, BLECharacteristicCallbacks {
     BLEDevice::init(BLE_NAME);
     BLEDevice::setMTU(517);
     BLESecurity::setAuthenticationMode(true, false, true);  // remember the PC, encrypt everything
-    BLEServer *server = BLEDevice::createServer();
-    server->advertiseOnDisconnect(true);  // so the PC can find it again at once
-    BLEService *service = server->createService(BLE_SERVICE);
+    BLEService *service = BLEDevice::createServer()->createService(BLE_SERVICE);
     toPc = service->createCharacteristic(BLE_TO_PC, BLECharacteristic::PROPERTY_NOTIFY);
     // Only an encrypted link may talk to the board, and it sends nothing before it is asked.
     service->createCharacteristic(BLE_FROM_PC, BLECharacteristic::PROPERTY_WRITE | BLECharacteristic::PROPERTY_WRITE_NR |
@@ -30,7 +28,19 @@ class BleLink : public Stream, BLECharacteristicCallbacks {
     BLEAdvertising *advertising = BLEDevice::getAdvertising();
     advertising->addServiceUUID(BLE_SERVICE);
     advertising->setScanResponse(true);
-    advertising->start();
+  }
+
+  // Call this often. A PC can find the board only while no PC is connected. After a link ends the board
+  // stays hidden for a moment: some Bluetooth adapters hang if they connect again in the same instant.
+  // The library alone does not manage this. It shows the board while an older adapter is still connected.
+  void keepVisible() {
+    bool linked = false;
+    for (int i = 0; i <= CONFIG_BT_NIMBLE_MAX_CONNECTIONS; i++) linked |= ble_gap_conn_find(i, nullptr) == 0;
+    if (linked) lastLinked = millis();
+    const bool show = !linked && millis() - lastLinked > 400;
+    if (show == (bool)ble_gap_adv_active()) return;
+    if (show) BLEDevice::startAdvertising();
+    else BLEDevice::stopAdvertising();
   }
 
   // Connected to a PC whose app has spoken. Asks the radio itself, so it is never out of date.
@@ -76,6 +86,7 @@ class BleLink : public Stream, BLECharacteristicCallbacks {
   BLECharacteristic *toPc = nullptr;
   StreamBufferHandle_t received = nullptr;
   volatile int link = -1;
+  uint32_t lastLinked = 0;
 
   void onWrite(BLECharacteristic *c, ble_gap_conn_desc *d) override {
     if (d->conn_handle != link) {

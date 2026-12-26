@@ -1,0 +1,312 @@
+"""The app window. It looks like the board: green mask, gold pads, a white label, and the mic's own light."""
+
+import math
+import queue
+import sys
+import tkinter as tk
+from collections import deque
+
+import settings as files
+from state import State
+
+MASK, TRACE, SILK, DIM = "#0E3A35", "#1D5A50", "#EFF5EF", "#A6C6BC"  # board, copper under it, print, faint print
+GOLD, INK, FAINT_INK = "#E2B24C", "#12302C", "#55736C"
+LIGHTS = {"green": "#5BDB8C", "red": "#FF5547", "gold": GOLD, "blue": "#62B0FF", "yellow": "#FFCB45", "off": "#35706A"}
+STEPS = ("listening", "converting", "typed")
+LANGUAGES = {"auto": "Automatic", "en": "English", "hi": "Hindi"}
+WAYS = {"auto": "Automatic", "bluetooth": "Bluetooth", "usb": "USB cable"}
+
+WIDTH, HEAD, FRAME_MS, KEEP = 430, 236, 33, 50
+if sys.platform == "darwin":
+    FONT, TEXT_FONT, HAND = "DIN Alternate", "Helvetica Neue", "pointinghand"
+else:
+    FONT, TEXT_FONT, HAND = "Bahnschrift", "Segoe UI", "hand2"
+
+
+def _rgb(colour):
+    return [int(colour[i : i + 2], 16) for i in (1, 3, 5)]
+
+
+def disc(size, layers, background):
+    """A smooth round picture. Tk itself draws circles with steps. layers: (radius, soft edge, colour, strength)"""
+    middle = (size - 1) / 2
+    layers = [(radius, soft, _rgb(colour), strength) for radius, soft, colour, strength in layers]
+    pixels = bytearray()
+    for y in range(size):
+        for x in range(size):
+            far = math.hypot(x - middle, y - middle)
+            here = _rgb(background)
+            for radius, soft, colour, strength in layers:
+                cover = max(0.0, min(1.0, (radius - far) / soft + 0.5)) * strength
+                if cover:
+                    here = [h + (c - h) * cover for h, c in zip(here, colour)]
+            pixels += bytes(round(h) for h in here)
+    return tk.PhotoImage(data=b"P6 %d %d 255\n" % (size, size) + pixels, format="ppm")
+
+
+class Choice(tk.Frame):
+    """A setting with a small menu. Works with mouse and keyboard, and looks the same on Windows and Mac."""
+
+    def __init__(self, parent, window, name, options, value, chosen):
+        super().__init__(parent, bg=MASK)
+        self.options, self.chosen = options, chosen
+        tk.Label(self, text=name, bg=MASK, fg=DIM, font=window.font(10)).pack(anchor="w")
+        self.label = tk.Label(self, bg=MASK, fg=SILK, font=window.font(12), cursor=HAND, takefocus=1,
+                              highlightthickness=1, highlightbackground=MASK, highlightcolor=GOLD)  # fmt: skip
+        self.label.pack(anchor="w")
+        self.menu = tk.Menu(self, tearoff=False, font=window.font(11))
+        for key, text in options.items():
+            self.menu.add_command(label=text, command=lambda key=key: self.choose(key))
+        for event in ("<Button-1>", "<space>", "<Return>", "<Down>"):
+            self.label.bind(event, self.open)
+        self.show(value)
+
+    def show(self, value):
+        self.label.config(text=self.options[value] + "  \u25be")
+
+    def open(self, _):
+        self.menu.tk_popup(self.label.winfo_rootx(), self.label.winfo_rooty() + self.label.winfo_height())
+
+    def choose(self, value):
+        self.show(value)
+        self.chosen(value)
+
+
+class Window:
+    def __init__(self, settings, core_factory):
+        if sys.platform == "win32":
+            import ctypes
+
+            ctypes.windll.shcore.SetProcessDpiAwareness(1)  # sharp text on every screen
+        self.root = root = tk.Tk()
+        root.withdraw()
+        self.scale = root.winfo_fpixels("1i") / 96 if sys.platform == "win32" else 1
+        self.settings = settings
+        self.state = State()
+        self.news = queue.SimpleQueue()  # the core works in other threads, and Tk allows only one
+        self.levels = deque(maxlen=60)
+        self.loud = 0.0
+        self.busy = 0
+        self.drawn = None
+        self._pictures()
+        self._build()
+        self.core = core_factory(lambda event, value: self.news.put((event, value)))
+        root.protocol("WM_DELETE_WINDOW", self.close)
+        root.bind("<FocusIn>", lambda _: self._in_front(True))
+        root.bind("<FocusOut>", lambda _: self._in_front(False))
+
+    def px(self, size):
+        return round(size * self.scale)
+
+    def font(self, size, family=FONT, weight="normal"):
+        return (family, -self.px(size * 1.25), weight)  # minus: pixels, the same size on every system
+
+    # ---------- Building ----------
+    def _pictures(self):
+        size, r = self.px(64), self.px(11)
+        self.light = {
+            name: disc(size, [(r * 2.1, r * 1.9, colour, 0.0 if name == "off" else 0.35), (r, 1.2, colour, 1),
+                              (r * 0.55, r * 0.9, "#FFFFFF", 0.0 if name == "off" else 0.55)], MASK)
+            for name, colour in LIGHTS.items()
+        }  # fmt: skip
+        size, r = self.px(24), self.px(10)
+        self.pad = {
+            on: disc(size, [(r, 1.2, GOLD if on else TRACE, 1), (r * 0.45, 1.2, MASK, 1)], MASK) for on in (True, False)
+        }
+        self.icon = disc(64, [(31, 1.2, MASK, 1), (23, 1.2, GOLD, 1), (12, 1.2, MASK, 1)], "#0E3A35")
+
+    def _build(self):
+        root, px = self.root, self.px
+        root.title(files.NAME)
+        root.configure(bg=MASK)
+        root.iconphoto(True, self.icon)
+        root.geometry(f"{px(WIDTH)}x{px(640)}")
+        root.minsize(px(WIDTH), px(500))
+
+        self.head = tk.Canvas(root, height=px(HEAD), bg=MASK, highlightthickness=0)
+        self.head.pack(fill="x")
+        self.head.bind("<Configure>", lambda _: self._redraw())
+
+        self.settings_row = tk.Frame(root, bg=MASK, padx=px(24), pady=px(14))
+        self.settings_row.pack(side="bottom", fill="x")
+        Choice(self.settings_row, self, "Language you speak", LANGUAGES, self._valid("language", LANGUAGES),
+               lambda v: self._set("language", v)).pack(side="left")  # fmt: skip
+        Choice(self.settings_row, self, "Connect by", WAYS, self._valid("connect", WAYS),
+               lambda v: self._set("connect", v)).pack(side="left", padx=px(32))  # fmt: skip
+        if files.can_autostart:
+            self._autostart_choice()
+
+        paper = tk.Frame(root, bg=SILK)
+        paper.pack(fill="both", expand=True, padx=px(16))
+        top = tk.Frame(paper, bg=SILK, padx=px(16), pady=px(12))
+        top.pack(fill="x")
+        tk.Label(top, text="What you said", bg=SILK, fg=INK, font=self.font(13, weight="bold"), padx=0, bd=0).pack(side="left")
+        self.told = tk.Label(top, text="", bg=SILK, fg=FAINT_INK, font=self.font(10))
+        self.told.pack(side="right")
+        self.said = tk.Text(paper, bg=SILK, fg=INK, font=self.font(12, TEXT_FONT), wrap="word", relief="flat", bd=0,
+                            highlightthickness=0, padx=px(16), pady=0, cursor="arrow", spacing1=px(4), spacing3=px(4),
+                            selectbackground="#C9DED3", selectforeground=INK, height=1)  # fmt: skip
+        self.said.pack(fill="both", expand=True, pady=(0, px(12)))
+        self.said.tag_config("copy", foreground="#0B6B57", font=self.font(10), spacing3=px(12))
+        self.said.tag_config("empty", foreground=FAINT_INK)
+        self.said.insert("end", "Click where you want the text, hold the button on the mic, and talk.", "empty")
+        self.said.bind("<Key>", self._reading_only)
+        self.empty = True
+
+    def _autostart_choice(self):
+        on = tk.BooleanVar(value=files.autostarts())
+        box = tk.Checkbutton(self.settings_row, text="Open at start-up", variable=on, bg=MASK, fg=SILK, selectcolor=MASK,
+                             activebackground=MASK, activeforeground=SILK, font=self.font(12), bd=0, cursor=HAND,
+                             highlightthickness=1, highlightbackground=MASK, highlightcolor=GOLD,
+                             command=lambda: files.set_autostart(on.get()))  # fmt: skip
+        box.pack(side="right", anchor="s")
+
+    def _valid(self, name, options):
+        if self.settings[name] not in options:
+            self.settings[name] = "auto"
+        return self.settings[name]
+
+    def _set(self, name, value):
+        self.settings[name] = value
+        if name == "connect":
+            self.core.reconnect()
+
+    # ---------- What happens ----------
+    def _in_front(self, yes):
+        self.core.in_front = yes
+
+    def _tick(self):
+        while not self.news.empty():
+            event, value = self.news.get()
+            if event == "level":
+                self.loud = max(self.loud, value)
+                continue
+            if (event, value) == ("activity", "listening"):
+                self.levels.clear()
+            self.state.on(event, value)
+            if event == "text":
+                self._add(value[0])
+        self._redraw()
+        self.root.after(FRAME_MS, self._tick)
+
+    def _add(self, text):
+        """Shows the newest text first."""
+        if self.empty:
+            self.said.delete("1.0", "end")
+            self.empty = False
+        link = f"copy{self.busy}"
+        self.busy += 1
+        self.said.insert("1.0", text + "\n", (), "Copy", ("copy", link), "\n", ("copy",))
+        self.said.tag_bind(link, "<Button-1>", lambda _: self._copy(text))
+        self.said.tag_bind(link, "<Enter>", lambda _: self.said.config(cursor=HAND))
+        self.said.tag_bind(link, "<Leave>", lambda _: self.said.config(cursor="arrow"))
+        self.said.delete(f"{KEEP * 2 + 1}.0", "end")
+        self.said.see("1.0")
+
+    def _copy(self, text):
+        self.root.clipboard_clear()
+        self.root.clipboard_append(text)
+        self.told.config(text="Copied")
+        self.root.after(1500, lambda: self.told.config(text=""))
+
+    @staticmethod
+    def _reading_only(event):
+        copying = event.state & (0x4 | 0x8) and event.keysym.lower() in ("c", "a")
+        return None if copying or event.keysym in ("Up", "Down", "Prior", "Next", "Home", "End", "Tab") else "break"
+
+    # ---------- Drawing ----------
+    def _redraw(self):
+        view = self.state.view()
+        listening = view.step == "listening"
+        if listening:
+            self.levels.appendleft(self.loud)
+        self.loud = 0.0
+        moving = listening or view.step == "converting"
+        now = (view, self.state.connection, self.state.battery, self.state.note(), self.head.winfo_width())
+        if now == self.drawn and not moving:
+            return  # nothing changed, so use no power
+        self.drawn = now
+        c, px, width = self.head, self.px, self.head.winfo_width()
+        c.delete("all")
+        c.create_image(px(42), px(48), image=self.light[view.light])
+        wide = width - px(78) - px(20)
+        title = c.create_text(px(78), px(26), text=view.title, anchor="nw", fill=SILK, font=self.font(21), width=wide)
+        if listening:
+            passed = int(self.state.now() - self.state.since)
+            c.create_text(width - px(24), px(26), text=f"{passed // 60}:{passed % 60:02}", anchor="ne", fill=SILK, font=self.font(21))
+        below = c.bbox(title)[3] + px(3)
+        c.create_text(px(78), below, text=view.hint, anchor="nw", fill=DIM, font=self.font(12), width=wide)
+        if view.button:
+            self._button(view.button, width)
+        else:
+            self._path(view, width)
+        self._device(width)
+
+    def _path(self, view, width):
+        """The way of your voice: a copper trace with three pads. Your voice runs along it while you talk."""
+        c, px = self.head, self.px
+        y, left, right = px(130), px(42), width - px(42)
+        at = [left, (left + right) // 2, right]
+        done = STEPS.index(view.step) if view.step else -1
+        for i in (0, 1):
+            c.create_rectangle(at[i], y - px(2), at[i + 1], y + px(2), fill=GOLD if done == 2 else TRACE, width=0)
+        gap = px(16)
+        if view.step == "listening":
+            step = (at[1] - at[0] - 2 * gap) / self.levels.maxlen
+            for i, level in enumerate(self.levels):
+                x, tall = at[0] + gap + i * step, px(2) + level * px(20)
+                c.create_rectangle(x, y - tall, x + max(1, step - 1), y + tall, fill=GOLD, width=0)
+        elif view.step == "converting":
+            c.create_rectangle(at[0], y - px(2), at[1], y + px(2), fill=GOLD, width=0)
+            room, dash = at[2] - at[1] - 2 * gap, px(34)
+            x = at[1] + gap + (self.state.now() * 0.9 % 1) * (room - dash)
+            c.create_rectangle(x, y - px(2), x + dash, y + px(2), fill=GOLD, width=0)
+        for i, name in enumerate(("Your voice", "Converting", "Typed")):
+            c.create_image(at[i], y, image=self.pad[i <= done])
+            c.create_text(at[i] + (px(-12), 0, px(12))[i], y + px(26), text=name, anchor=("nw", "n", "ne")[i],
+                          fill=SILK if i == done else DIM, font=self.font(10))  # fmt: skip
+
+    def _button(self, text, width):
+        c, px = self.head, self.px
+        x, y = px(78), px(118)
+        words = c.create_text(x + px(16), y + px(9), text=text, anchor="nw", fill=INK, font=self.font(12, weight="bold"), tags="button")
+        box = c.bbox(words)
+        back = c.create_rectangle(x, y, box[2] + px(16), box[3] + px(9), fill=GOLD, width=0, tags="button")
+        c.tag_lower(back, words)
+        c.tag_bind("button", "<Button-1>", lambda _: self.core.restart_bluetooth())
+        c.tag_bind("button", "<Enter>", lambda _: c.config(cursor=HAND))
+        c.tag_bind("button", "<Leave>", lambda _: c.config(cursor=""))
+
+    def _device(self, width):
+        c, px, state = self.head, self.px, self.state
+        y = px(HEAD - 26)
+        words = {"USB": "Connected by USB cable", "Bluetooth": "Connected by Bluetooth"}.get(state.connection, "Mic not connected")
+        c.create_text(px(24), y, text=state.note() or words, anchor="w", fill=SILK if state.connected else DIM, font=self.font(12))
+        if not state.connected:
+            return
+        if state.battery is None:
+            c.create_text(width - px(24), y, text="USB power", anchor="e", fill=DIM, font=self.font(12))
+            return
+        words = c.create_text(width - px(24), y, text=f"{state.battery}%", anchor="e", fill=SILK, font=self.font(12))
+        right, high, wide = c.bbox(words)[0] - px(10), px(6), px(26)
+        low = state.battery <= 15
+        c.create_rectangle(right - wide, y - high, right, y + high, outline=SILK, width=max(1, px(1)))
+        c.create_rectangle(right, y - px(3), right + px(3), y + px(3), fill=SILK, width=0)
+        full = max(px(2), (wide - px(4)) * state.battery / 100)
+        c.create_rectangle(right - wide + px(2), y - high + px(2), right - wide + px(2) + full, y + high - px(2) + 1,
+                           fill=LIGHTS["red" if low else "green"], width=0)  # fmt: skip
+
+    # ---------- Running ----------
+    def run(self, minimised=False):
+        self.core.start()
+        if minimised:
+            self.root.iconify()
+        else:
+            self.root.deiconify()
+        self._tick()
+        self.root.mainloop()
+
+    def close(self):
+        self.root.withdraw()
+        self.core.stop()
+        self.root.destroy()
