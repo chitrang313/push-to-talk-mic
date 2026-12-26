@@ -90,10 +90,11 @@ jobs:
       - name: Check the packed app with a real recording
         env: { PYTHONUTF8: "1" }
         run: |
-          export PTT_MODEL="$PWD/model/$MODEL"
+          export PTT_MODEL="$PWD/model/$MODEL" PTT_WHISPER_LOG="$PWD/whisper.txt"
           app="dist/Push-to-talk mic/Push-to-talk mic.exe"
           [ "$RUNNER_OS" = macOS ] && app="dist/Push-to-talk mic.app/Contents/MacOS/Push-to-talk mic"
           "$app" --check app/tests/speech.wav result.txt || true
+          grep -iE "backend|device|system_info|encode time|threads" whisper.txt | head -20 || true
           cat result.txt
           grep -i "wiring diagram" result.txt
 

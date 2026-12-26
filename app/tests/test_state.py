@@ -47,7 +47,7 @@ class StateTest(unittest.TestCase):
         self.assertEqual(self.after(("activity", "listening"), ("connection", "searching")).title, "Looking for your mic")
 
     def test_every_way_of_not_being_connected_says_what_to_do(self):
-        for name in ("searching", "no bluetooth", "bluetooth stuck", "usb busy"):
+        for name in ("searching", "no bluetooth", "bluetooth stuck", "other mic", "usb busy"):
             view = self.after(("activity", "ready"), ("connection", name))
             self.assertTrue(view.title and view.hint, name)
             self.assertIsNone(self.state.battery)

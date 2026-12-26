@@ -5,11 +5,14 @@ import logging
 import queue
 import sys
 import threading
+import time
 
 import serial
 from bleak import BleakClient, BleakScanner
 from bleak.exc import BleakBluetoothNotAvailableError, BleakError
 from serial.tools import list_ports
+
+from secret import NotGenuine, Secret
 
 log = logging.getLogger(__name__)
 
@@ -20,7 +23,7 @@ HELLO = b"live\n"  # the mic sends to an app that says this every 2 seconds
 FIRST_HELLO = HELLO + b"status\n"
 
 SEARCH_SECONDS = 3
-CONNECT_SECONDS = 6
+CONNECT_SECONDS = 12  # longer than Windows itself needs to give up. Stopping it halfway can hang older adapters
 ESPRESSIF, WCH = 0x303A, 0x1A86  # the makers of the board's two USB sockets
 
 
@@ -30,6 +33,10 @@ class Lost(Exception):
 
 class NoAnswer(Lost):
     """The mic is there, but Bluetooth could not connect to it."""
+
+
+class OtherMic(Lost):
+    """Somebody else's mic, or a new board."""
 
 
 class Busy(Exception):
@@ -123,52 +130,68 @@ def restart_bluetooth():
 class BluetoothDevice:
     kind = "Bluetooth"
 
-    def __init__(self, known=None):
-        """Connects to the mic with this address, or without one to the nearest new mic."""
+    def __init__(self, own_key, known=None, skip=()):
+        """Connects to the first mic that shows up, except those with an address in skip.
+
+        known is the lasting key of your mic, once it has one.
+        """
         self.received = queue.SimpleQueue()
         self.client = None
-        device = _background.run(self._search(known), SEARCH_SECONDS + 5)
+        device = _background.run(self._search(skip), SEARCH_SECONDS + 5)
         if not device:
             raise Lost("no mic found")
+        self.name = device.address
         try:
-            _background.run(self._open(device), 45)
+            _background.run(self._open(device, own_key), 2 * CONNECT_SECONDS + 10)
         except Lost as error:
             raise NoAnswer(str(error)) from None
-        self.name = device.address
+        if known and self.key != known:
+            self.close()
+            raise OtherMic(self.name)
+        self.hello(FIRST_HELLO)
 
     @staticmethod
-    async def _search(known):
-        """Ends as soon as the mic is seen."""
+    async def _search(skip):
+        """Ends as soon as a mic is seen."""
         return await BleakScanner.find_device_by_filter(
-            lambda device, _: known in (None, device.address), timeout=SEARCH_SECONDS, service_uuids=[SERVICE]
+            lambda device, _: device.address not in skip, timeout=SEARCH_SECONDS, service_uuids=[SERVICE]
         )
 
-    async def _open(self, device):
-        # Quickest first. "remembered" uses what Windows already knows about the mic, "fresh" asks the mic
-        # and pairs, and "again" also forgets the old pairing, for a mic that has forgotten this computer.
-        for way in ("remembered", "fresh", "again"):
+    async def _open(self, device, own_key):
+        # Windows remembers what a mic offers, which saves time. If that is out of date, ask the mic.
+        for remembered in (True, False) if sys.platform == "win32" else (False,):
             self.client = BleakClient(
                 device,
-                disconnected_callback=lambda _: self.received.put(None),
+                disconnected_callback=self._gone,
                 timeout=CONNECT_SECONDS,
-                winrt={"use_cached_services": way == "remembered"},
+                winrt={"use_cached_services": remembered},
             )
+            answer, start = asyncio.get_running_loop().create_future(), time.monotonic()
             try:
                 await self.client.connect()
-                if sys.platform == "win32" and way != "remembered":  # a Mac pairs by itself at the first write
-                    if way == "again":
-                        await self.client.unpair()
-                    await self.client.pair()
-                await self.client.start_notify(TO_PC, lambda _, data: self.received.put(bytes(data)))
-                await self.client.write_gatt_char(FROM_PC, FIRST_HELLO, response=True)
+                await self.client.start_notify(TO_PC, lambda _, data: self._arrived(bytes(data), answer))
+                self.secret = Secret(own_key)
+                await self.client.write_gatt_char(FROM_PC, self.secret.hello, response=True)
+                self.key = self.secret.accept(await asyncio.wait_for(answer, 4))
                 return
-            except (BleakError, OSError) as error:
-                log.info("Bluetooth, %s: %r", way, error)
+            except (BleakError, OSError, NotGenuine) as error:
+                log.info("Bluetooth, %s: %r", "remembered" if remembered else "fresh", error)
                 await self._drop()
-                if way == "again":
-                    raise
-                while not self.received.empty():
-                    self.received.get()
+                if not remembered or time.monotonic() - start > 3:  # slow means that the radio is the problem
+                    raise BleakError(str(error)) from None
+
+    def _gone(self, client):
+        if client is self.client:
+            self.received.put(None)
+
+    def _arrived(self, packet, answer):
+        if not answer.done():
+            answer.set_result(packet)
+            return
+        try:
+            self.received.put(self.secret.unlock(packet))
+        except NotGenuine as error:
+            log.warning("ignored %s", error)
 
     async def _drop(self):
         client, self.client = self.client, None
@@ -180,6 +203,8 @@ class BluetoothDevice:
 
     def read(self):
         """What arrived, or nothing after a short wait."""
+        if not self.client:
+            raise Lost("closed")
         try:
             data = self.received.get(timeout=0.05)
         except queue.Empty:
@@ -188,11 +213,11 @@ class BluetoothDevice:
             raise Lost("disconnected")
         return data
 
-    def hello(self):
+    def hello(self, words=HELLO):
         client = self.client
         if not client:
             raise Lost("closed")
-        _background.run(client.write_gatt_char(FROM_PC, HELLO, response=False), 5)
+        _background.run(client.write_gatt_char(FROM_PC, self.secret.lock(words), response=False), 5)
 
     def close(self):
         try:

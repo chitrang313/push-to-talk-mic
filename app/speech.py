@@ -128,10 +128,14 @@ class WhisperServer:
             self.port = free.getsockname()[1]
 
     def start(self):
+        # Its notes hold what you say, so they are thrown away, except when the build checks the app.
+        notes = open(os.environ.get("PTT_WHISPER_LOG", os.devnull), "ab")
         self.process = subprocess.Popen(
-            [self.program, "-m", self.model, "--host", "127.0.0.1", "--port", str(self.port), "-nt", *self.options],
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **HIDDEN,
+            [self.program, "-m", self.model, "--host", "127.0.0.1", "--port", str(self.port), "-nt",
+             "-t", str(max(2, min(8, (os.cpu_count() or 4) // 2 + 1))), *self.options],
+            stdin=subprocess.DEVNULL, stdout=notes, stderr=notes, **HIDDEN,
         )  # fmt: skip
+        notes.close()
         end = time.monotonic() + 120
         while time.monotonic() < end:
             if self.process.poll() is not None:

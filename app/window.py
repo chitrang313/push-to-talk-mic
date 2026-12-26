@@ -47,7 +47,7 @@ def disc(size, layers, background):
 class Choice(tk.Frame):
     """A setting with a small menu. Works with mouse and keyboard, and looks the same on Windows and Mac."""
 
-    def __init__(self, parent, window, name, options, value, chosen):
+    def __init__(self, parent, window, name, options, value, chosen, extra=()):
         super().__init__(parent, bg=MASK)
         self.options, self.chosen = options, chosen
         tk.Label(self, text=name, bg=MASK, fg=DIM, font=window.font(10)).pack(anchor="w")
@@ -57,6 +57,9 @@ class Choice(tk.Frame):
         self.menu = tk.Menu(self, tearoff=False, font=window.font(11))
         for key, text in options.items():
             self.menu.add_command(label=text, command=lambda key=key: self.choose(key))
+        for text, action in extra:
+            self.menu.add_separator()
+            self.menu.add_command(label=text, command=action)
         for event in ("<Button-1>", "<space>", "<Return>", "<Down>"):
             self.label.bind(event, self.open)
         self.show(value)
@@ -132,7 +135,7 @@ class Window:
         Choice(self.settings_row, self, "Language you speak", LANGUAGES, self._valid("language", LANGUAGES),
                lambda v: self._set("language", v)).pack(side="left")  # fmt: skip
         Choice(self.settings_row, self, "Connect by", WAYS, self._valid("connect", WAYS),
-               lambda v: self._set("connect", v)).pack(side="left", padx=px(32))  # fmt: skip
+               lambda v: self._set("connect", v), [("Use a new mic", lambda: self.core.forget_mic())]).pack(side="left", padx=px(32))  # fmt: skip
         if files.can_autostart:
             self._autostart_choice()
 

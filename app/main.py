@@ -4,6 +4,7 @@ import argparse
 import logging
 import logging.handlers
 import sys
+import time
 import wave
 from pathlib import Path
 
@@ -49,10 +50,15 @@ def check(sound_file, result_file):
         test.root.destroy()
         with wave.open(sound_file) as file:
             sound = file.readframes(file.getnframes())
+        start = time.perf_counter()
         engine = speech.start_whisper(speech.find_model(), "en")
+        ready = time.perf_counter()
         text = speech.speech_only(engine.text(sound, "en"))
+        done = time.perf_counter()
         engine.stop()
-        result.write_text(f"{type(engine).__name__} {' '.join(getattr(engine, 'options', ()))}\n{text}\n", "utf-8")
+        result.write_text(
+            f"{type(engine).__name__} {' '.join(getattr(engine, 'options', ()))} was ready after {ready - start:.1f} s, "
+            f"and needed {done - ready:.1f} s for {len(sound) / 32000:.1f} s of speech:\n{text}\n", "utf-8")  # fmt: skip
         return 0
     except Exception as error:
         logging.exception("check failed")

@@ -16,7 +16,7 @@ else:
 
 
 class Settings:
-    DEFAULTS = {"language": "auto", "connect": "auto", "mic": None}
+    DEFAULTS = {"language": "auto", "connect": "auto", "mic": ""}  # mic: the lasting key of yours
 
     def __init__(self, path=None):
         self.path = Path(path or FOLDER / "settings.json")

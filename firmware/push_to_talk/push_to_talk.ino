@@ -91,22 +91,22 @@ void tellApp(const char *message) {
   }
 }
 
-// ---------- Computers that may use the mic over Bluetooth ----------
-uint64_t computers[4] = {};  // newest first
-bool askApproval = false;    // a new computer waits for a press of the button
+// ---------- Apps that may use the mic over Bluetooth ----------
+uint8_t apps[4][Secret::KEY] = {};  // the newest first
+bool askApproval = false;           // a new app waits for a press of the button
 
-bool approved(uint64_t id) {
-  for (uint64_t c : computers) {
-    if (id && c == id) return true;
+bool approved(const uint8_t *app) {
+  for (const auto &known : apps) {
+    if (app && !memcmp(known, app, Secret::KEY)) return true;
   }
   return false;
 }
 
-void approve(uint64_t id) {
-  if (!id || approved(id)) return;
-  memmove(computers + 1, computers, sizeof(computers) - sizeof(computers[0]));
-  computers[0] = id;
-  store.putBytes("computers", computers, sizeof(computers));
+void approve(const uint8_t *app) {
+  if (!app || approved(app)) return;
+  memmove(apps[1], apps[0], sizeof(apps) - sizeof(apps[0]));
+  memcpy(apps[0], app, Secret::KEY);
+  store.putBytes("apps", apps, sizeof(apps));
 }
 
 // ---------- LED ----------
@@ -283,6 +283,8 @@ void finishLive() {
 }
 
 // ---------- Main parts ----------
+void heardProgram(Port &p, bool live);
+
 void readMic() {
   static int32_t frames[160][2];  // 10 ms, left and right
   if (!micStarted) {
@@ -324,9 +326,10 @@ void handleButton() {
   switch (button.update(down, millis())) {
     case Press::Down:
       if (askApproval) {
-        approve(ble.computer());
+        approve(ble.app());
         askApproval = false;
         flash(GREEN, 2);
+        heardProgram(wireless, true);
         break;
       }
       soundLen = 0;
@@ -362,7 +365,7 @@ void handleButton() {
 
 // A program on the PC says every 2 seconds that it is listening.
 void heardProgram(Port &p, bool live) {
-  if (&p == &wireless && !approved(ble.computer())) {
+  if (&p == &wireless && !approved(ble.app())) {
     askApproval = true;
     p.stream->print("@APPROVE\n");
     return;
@@ -434,12 +437,13 @@ void setup() {
   Serial0.begin(921600);
   pinMode(PIN_BUTTON, INPUT_PULLUP);
   store.begin("mic-test");
-  store.getBytes("computers", computers, sizeof(computers));
+  store.getBytes("apps", apps, sizeof(apps));
+  ble.begin(store);  // first, so the app can already connect
 
   // LED test: red, green, blue, then the battery colour.
   for (uint32_t c : {RED, GREEN, BLUE}) {
     led(c);
-    delay(500);
+    delay(250);
   }
   batteryVolts = readBattery();
   if (!HWCDCSerial.isPlugged()) {
@@ -465,7 +469,6 @@ void setup() {
   micCheck.take();
   meter.takeDb();
 
-  ble.begin();
   buttonStuck = digitalRead(PIN_BUTTON) == LOW;
   printReport();
 }
