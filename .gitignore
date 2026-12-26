@@ -5,6 +5,7 @@ __pycache__/
 
 # Made on this PC. The build holds folder names, recordings hold voices.
 firmware/build/
+firmware/push_to_talk/build/
 firmware/recordings/
 firmware/backup/
 

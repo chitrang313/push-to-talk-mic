@@ -36,6 +36,9 @@ class Secret {
     makeFresh();
   }
 
+  // This board's lasting key. It tells one mic from another.
+  const uint8_t *board() const { return own.open; }
+
   // Whose app is talking. It is certain only after a message from it could be unlocked.
   const uint8_t *app() const { return proven ? peer : nullptr; }
   void forget() { ready = proven = false; }

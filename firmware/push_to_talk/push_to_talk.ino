@@ -11,6 +11,7 @@
 //   @APPROVE                        a new computer: press the button to allow it
 //   @START ... @END                 a recording, sent while the button is held
 //   @ENTER                          the button was pressed twice
+//   @MIC <key>                      by USB only: this board's key, so the app knows it again by Bluetooth
 
 #include <ESP_I2S.h>
 #include <Preferences.h>
@@ -59,7 +60,7 @@ float batteryVolts = 0;
 // ---------- The ways to a PC ----------
 struct Port {
   Stream *stream;
-  char line[16] = "";
+  char line[72] = "";
   uint8_t len = 0;
   uint32_t heardAt = 0;
   bool app = false;   // a program on the PC is listening here
@@ -378,6 +379,19 @@ void heardProgram(Port &p, bool live) {
   if (isNew && !live) printReport();
 }
 
+// Whoever has the cable may use the mic by Bluetooth too, without pressing the button.
+void swapKeys(Port &p) {
+  uint8_t app[Secret::KEY];
+  if (strlen(p.line) != 4 + 2 * sizeof(app)) return;
+  for (size_t i = 0; i < sizeof(app); i++) {
+    if (sscanf(p.line + 4 + 2 * i, "%2hhx", &app[i]) != 1) return;
+  }
+  approve(app);
+  char hex[2 * Secret::KEY + 1];
+  for (size_t i = 0; i < Secret::KEY; i++) sprintf(hex + 2 * i, "%02x", ble.board()[i]);
+  p.stream->printf("@MIC %s\n", hex);
+}
+
 void readCommands() {
   if (!ble.connected()) wireless.app = wireless.sending = askApproval = false;
   for (Port &p : ports) {
@@ -392,6 +406,7 @@ void readCommands() {
       if (!strcmp(p.line, "live")) heardProgram(p, true);  // the app
       else if (!strcmp(p.line, "app")) heardProgram(p, false);  // mic.ps1
       else if (!strcmp(p.line, "status")) sendStatus();
+      else if (!strncmp(p.line, "key ", 4) && &p != &wireless) swapKeys(p);
       else if (!strcmp(p.line, "?")) printReport();
     }
     if (p.app && millis() - p.heardAt > 8000) p.app = p.live = false;

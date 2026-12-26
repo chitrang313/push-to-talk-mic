@@ -1,0 +1,1 @@
+I am building a small push to talk device with a microphone and a battery. When I hold the button, it records my voice. When I release the button, the computer writes the text for me. After that, I press the button twice to send the message.

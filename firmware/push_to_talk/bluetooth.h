@@ -53,6 +53,8 @@ class BleLink : public Stream, BLECharacteristicCallbacks {
   // Which app is connected: 32 bytes, or nothing until it has proven who it is.
   const uint8_t *app() const { return connected() ? secret.app() : nullptr; }
 
+  const uint8_t *board() const { return secret.board(); }
+
   // How much one packet can carry.
   size_t biggestPacket() const { return min(link < 0 ? 100 : ble_att_mtu(link) - 3, 495) - Secret::EXTRA; }
 

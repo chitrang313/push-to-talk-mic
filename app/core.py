@@ -95,7 +95,7 @@ class Core:
                 if port in self._others():
                     continue
                 try:
-                    return UsbDevice(port)
+                    return UsbDevice(port, self.key)
                 except Busy:
                     state = "usb busy"
                 except Lost as error:
@@ -170,6 +170,8 @@ class Core:
             self.tell("activity", "approve")
         elif event == "status":
             self.tell("status", value)
+        elif event == "mic":  # it came by cable, so it is yours. Bluetooth will know it from now on
+            self.settings["mic"] = value
         elif event == "damaged":
             self.tell("problem", ("The recording did not arrive complete", "Please say it again."))
 

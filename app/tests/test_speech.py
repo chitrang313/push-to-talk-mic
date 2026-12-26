@@ -16,7 +16,7 @@ import speech
 from problem import Problem
 from settings import Settings
 
-with wave.open(str(Path(__file__).parent / "speech.wav")) as file:
+with wave.open(str(Path(__file__).parent / "speech_medium.wav")) as file:
     VOICE = file.readframes(file.getnframes())
 
 

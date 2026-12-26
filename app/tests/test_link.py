@@ -90,6 +90,9 @@ class LinkTest(unittest.TestCase):
         events = self.heard(b"SOUND | ### | -28 dB\r\n@STATUS OK 3.91\r\nhello@ENTER\n@APPROVE\n@STATUS SIDE 0.00\n@WHAT 1\n")
         self.assertEqual(events, [("status", ("OK", 3.91)), ("enter", None), ("approve", None), ("status", ("SIDE", 0.0))])
 
+    def test_key_of_the_mic(self):
+        self.assertEqual(self.heard(b"@MIC " + b"0f" * 32 + b"\n@MIC 0f\n"), [("mic", "0f" * 32)])
+
     def test_noise_does_not_pile_up(self):
         link = Link()
         self.heard(bytes(random.randrange(11, 256) for _ in range(20000)), link)

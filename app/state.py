@@ -125,7 +125,7 @@ class State:
             return View(FAULT, "Bluetooth does not answer", "Switch it off and on, or plug in the USB cable.",
                         button="Restart Bluetooth" if can_restart_bluetooth else "")  # fmt: skip
         if self.connection == "other mic":
-            return View(FAULT, "This is a different mic", "If it is yours, choose Connect by, then Use a new mic.")
+            return View(FAULT, "This is a different mic", "Is it yours? Plug it in by USB once, or choose Connect by, Use a new mic.")
         if self.connection == "usb busy":
             return View(FAULT, "The USB port is busy", "Close the other program that uses it, such as Arduino IDE.")
         return View(NONE, "Looking for your mic", "Switch it on, or plug in its USB cable.")

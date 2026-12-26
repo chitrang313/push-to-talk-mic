@@ -50,7 +50,7 @@ class NoBluetooth(Exception):
 class UsbDevice:
     kind = "USB"
 
-    def __init__(self, port):
+    def __init__(self, port, own_key):
         self.name = port
         self.port = serial.Serial(baudrate=921600, timeout=0.05, write_timeout=1)
         self.port.dtr = self.port.rts = False  # they can restart the board
@@ -59,7 +59,7 @@ class UsbDevice:
             self.port.open()
         except serial.SerialException as error:
             raise (Busy if "PermissionError" in str(error) or "busy" in str(error) else Lost)(str(error)) from None
-        self.hello(FIRST_HELLO)
+        self.hello(FIRST_HELLO + b"key %s\n" % own_key.public_key().public_bytes_raw().hex().encode())
 
     def read(self):
         """What arrived, or nothing after a short wait."""

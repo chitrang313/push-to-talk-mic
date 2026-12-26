@@ -123,6 +123,7 @@ class WhisperServer:
     def __init__(self, program, model, *options):
         self.program, self.model, self.options = program, model, options
         self.process = None
+        self.listen_to = None  # how much sound Whisper looks at, 50 for each second. Normally always 30 seconds
         with socket.socket() as free:
             free.bind(("127.0.0.1", 0))  # only this computer can reach it
             self.port = free.getsockname()[1]
@@ -152,6 +153,8 @@ class WhisperServer:
             self.start()
         edge = "push-to-talk"
         fields = {"response_format": "json", "language": language, "temperature": "0.0"}
+        if self.listen_to:
+            fields["audio_ctx"] = str(self.listen_to(len(sound) / 2 / RATE))
         body = b"".join(
             f'--{edge}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode() for name, value in fields.items()
         )

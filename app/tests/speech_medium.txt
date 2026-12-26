@@ -1,0 +1,1 @@
+Please check the wiring diagram again, and tell me which pin the microphone clock should use.
