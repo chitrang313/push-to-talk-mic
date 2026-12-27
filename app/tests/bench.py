@@ -13,6 +13,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parents[1]))
 import speech
+from model import FIRST, MODELS
 
 
 def words(text):
@@ -44,7 +45,7 @@ def samples(files):
 if __name__ == "__main__":
     language = sys.argv[1] if len(sys.argv) > 1 else "en"
     files = [Path(f) for f in sys.argv[2:]] or [Path(__file__).parent / f"speech_{n}.wav" for n in ("short", "medium", "long")]
-    engine = next(e for e in speech.engines(speech.find_model()) if isinstance(e, speech.WhisperServer))
+    engine = next(e for e in speech.engines(MODELS[FIRST].find()) if isinstance(e, speech.WhisperServer))
     engine.start()
     engine.text(bytes(32000), language)
     for speech.LEAST_SECONDS in (30, 20, 15, 12):

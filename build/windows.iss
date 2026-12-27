@@ -49,6 +49,6 @@ var
 begin
   Data := ExpandConstant('{localappdata}\{#Name}');
   if (Step = usPostUninstall) and DirExists(Data) and not UninstallSilent then
-    if MsgBox('Also delete the speech model (547 MB) and your settings?', mbConfirmation, MB_YESNO) = IDYES then
+    if MsgBox('Also delete the speech models and your settings?', mbConfirmation, MB_YESNO) = IDYES then
       DelTree(Data, True, True, True);
 end;

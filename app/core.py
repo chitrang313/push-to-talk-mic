@@ -9,8 +9,9 @@ level       0 to 1, how loud you talk
 status      (mic, battery volts)
 text        (what you said, seconds it took)
 problem     (what is wrong, how to fix it)
-download    0 to 1, only at the very first start
-no model    0 to 1: you cancelled the download, and this much of it is here
+download    (model, 0 to 1), or None if nothing is downloaded any more
+no model    (model, 0 to 1): you cancelled the download, and this much of it is here
+model       the one that is used from now on
 """
 
 import logging
@@ -24,6 +25,7 @@ import speech
 from devices import BluetoothDevice, Busy, Lost, NoAnswer, NoBluetooth, OtherMic, UsbDevice, usb_ports
 from keyboard import SAVED, press_enter, type_text
 from link import Link
+from model import FIRST, MODELS
 from problem import Problem
 from secret import load_key
 
@@ -43,10 +45,12 @@ class Core:
         self.running = True
         self.engine = None
         self.in_front = False  # the app window itself has the cursor
-        self.has_model = self.ready = False  # the speech model is here, and it is loaded
-        self.may_download = threading.Event()  # not set after Cancel, also the next time the app opens
-        if settings["download"]:
-            self.may_download.set()
+        self.loaded = None  # the speech model that was loaded last
+        self.given = None  # the one that the speech thread has, or gets next
+        self.ready = False  # it is loaded
+        self.changed = threading.Event()  # you chose, cancelled or closed something
+        if settings["model"] not in MODELS:
+            settings["model"] = FIRST
         self.renew = False  # let go of the mic and look for it again
         self.no_answers = 0  # Bluetooth saw the mic but could not connect, this many times in a row
         self.no_bluetooth = False
@@ -59,6 +63,7 @@ class Core:
         self.threads = [
             threading.Thread(target=self._work, name="speech", daemon=True),
             threading.Thread(target=self._connect, name="mic", daemon=True),
+            threading.Thread(target=self._get_models, name="model", daemon=True),
         ]
 
     def start(self):
@@ -68,7 +73,8 @@ class Core:
     def stop(self):
         """Leaves nothing behind: the mic is free again, and the speech program is gone."""
         self.running = False
-        self.may_download.set()  # ends the waiting for your OK
+        self.changed.set()
+        self.jobs.put(("stop", None))
         if self.engine:
             self.engine.stop()
         if self.threads[1].is_alive():
@@ -86,15 +92,26 @@ class Core:
         self.settings["mic"] = ""
         self.reconnect()
 
-    def cancel_download(self):
-        self.settings["download"] = False
-        self.may_download.clear()
-        self.tell("no model", speech.part_here())  # at once, even if the internet hangs just now
+    def choose_model(self, key):
+        """Uses this model from now on. If it has to be downloaded first, the old one goes on working meanwhile."""
+        self.settings["model"], self.settings["download"] = key, True
+        here = MODELS[key].find()
+        self.tell("download", None if here else (key, MODELS[key].part()))
+        self.changed.set()
 
     def download(self):
-        self.settings["download"] = True
-        self.tell("download", speech.part_here())
-        self.may_download.set()
+        self.choose_model(self.settings["model"])
+
+    def cancel_download(self):
+        """The window shows it at once, even if the internet hangs just now."""
+        key = self.settings["model"]
+        if self.given:
+            self.settings["model"] = self.given
+            self.tell("download", None)
+        else:
+            self.settings["download"] = False  # so it does not start by itself when the app opens again
+            self.tell("no model", (key, MODELS[key].part()))
+        self.changed.set()
 
     def restart_bluetooth(self):
         """Only when the user asks for it: it disconnects all Bluetooth devices for a moment."""
@@ -255,7 +272,7 @@ class Core:
         elif event == "start":
             self.tell("activity", "listening")
         elif event in ("sound", "enter"):
-            if not self.has_model:  # do not type it much later, somewhere else
+            if not self.given:  # do not type it much later, somewhere else
                 self.tell("problem", ("The speech model is not here yet", "The app cannot type before it is downloaded."))
                 return
             if event == "sound" and not self.ready:
@@ -270,52 +287,89 @@ class Core:
         elif event == "damaged":
             self.tell("problem", ("The recording did not arrive complete", "Please say it again."))
 
+    # ---------- The speech model ----------
+    def _get_models(self):
+        """Gets the model you chose and hands it over to the speech thread."""
+        self.tell("activity", "starting")
+        while self.running:
+            self.changed.clear()  # before reading the settings, so a change right now is not missed
+            key = self.settings["model"]
+            wait_seconds = None
+            try:
+                if key != self.given and self._get(key):
+                    self.tell("download", None)
+                    self.given = key
+                    self.jobs.put(("model", key))
+            except Problem as error:
+                self.tell("problem", (error.title, error.fix))
+                wait_seconds = RETRY_SECONDS
+            except Exception as error:  # such as a virus scanner that holds the file
+                log.exception("getting the model")
+                self.tell("problem", ("The speech model did not arrive", f"{type(error).__name__}. The app tries again soon."))
+                wait_seconds = RETRY_SECONDS
+            self.changed.wait(wait_seconds)
+
+    def _get(self, key):
+        """True if this model is on this computer now."""
+        model = MODELS[key]
+        if model.find() or model.reuse():
+            return True
+        if not self.settings["download"]:
+            self.tell("no model", (key, model.part()))
+            return False
+
+        def go_on():
+            return self.running and self.settings["download"] and self.settings["model"] == key
+
+        return bool(model.download(lambda part: go_on() and self.tell("download", (key, part)), go_on))
+
     # ---------- Speech to text ----------
     def _work(self):
-        """Handles recordings and Enter one by one, in the order they happened."""
-        while not self._start_speech():
-            time.sleep(RETRY_SECONDS)
-            if not self.running:
-                return
-        self.ready = True
-        self.tell("activity", "ready")
+        """Handles models, recordings and Enter one by one, in the order they came."""
         while self.running:
-            job, sound = self.jobs.get()
+            job, value = self.jobs.get()
             try:
-                self._press_enter() if job == "enter" else self._convert(sound)
+                if job == "model":
+                    self._load(value)
+                elif job == "enter":
+                    self._press_enter()
+                elif job == "sound":
+                    self._convert(value)
             except Problem as error:
                 self.tell("problem", (error.title, error.fix))
             except Exception as error:  # one bad recording must not stop the app
                 log.exception("job failed")
                 self.tell("problem", ("That recording did not work", f"{type(error).__name__}. Please say it again."))
 
-    def _start_speech(self):
+    def _load(self, key):
+        self.ready = False
         self.tell("activity", "starting")
+        if self.engine:
+            self.engine.stop()  # first, because two models may not fit on the graphics card
         try:
-            model = speech.find_model() or speech.reuse_model() or self._download()
-            if not model:
-                return False  # the app is closing
-            self.has_model = True
-            self.tell("activity", "starting")
-            speech.start_whisper(model, self.settings["language"], self._use)
-            return True
-        except Problem as error:
-            self.tell("problem", (error.title, error.fix))
+            speech.start_whisper(MODELS[key].find(), self.settings["language"], self._use)
         except Exception as error:
-            log.exception("speech did not start")
-            self.tell("problem", ("Speech to text did not start", f"{type(error).__name__}. The app tries again soon."))
-        return False
+            if self.running:
+                self._did_not_load(key, error)
+            return
+        self.loaded, self.ready = key, True
+        self.tell("model", key)
+        self.tell("activity", "ready")
 
-    def _download(self):
-        """Gets the model, as often as you cancel it and start it again. None if the app closes first."""
-        go_on = lambda: self.running and self.may_download.is_set()  # noqa: E731
-        while self.running:
-            if not self.may_download.is_set():
-                self.tell("no model", speech.part_here())
-                self.may_download.wait()
-            elif model := speech.download_model(lambda part: go_on() and self.tell("download", part), go_on):
-                return model
-        return None
+    def _did_not_load(self, key, error):
+        log.error("%s did not load: %r", key, error)
+        name = MODELS[key].name
+        if self.loaded and self.loaded != key:
+            self.tell("problem", (f"{name} does not work on this computer", f"The app goes on with {MODELS[self.loaded].name}."))
+            if self.given == key:  # you have not chosen another one since
+                self.given = self.settings["model"] = self.loaded
+                self.jobs.put(("model", self.loaded))
+            return
+        title, fix = (error.title, error.fix) if isinstance(error, Problem) else ("Speech to text did not start", type(error).__name__)
+        self.tell("problem", (title, fix + " The app tries again soon."))
+        time.sleep(RETRY_SECONDS)
+        if self.given == key:
+            self.jobs.put(("model", key))
 
     def _use(self, engine):
         """Knows the engine before it starts, so it can always be stopped. False if the app is closing."""

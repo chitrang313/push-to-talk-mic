@@ -215,98 +215,154 @@ class PretendedWhisper:
         self.go_on.set()
 
 
+class PretendedModel:
+    """Its download goes on until finish is set."""
+
+    def __init__(self, name, here):
+        self.name, self.here = name, here
+        self.finish = threading.Event()
+        self.downloads = 0
+
+    def find(self):
+        return self.name if self.here else None
+
+    def reuse(self):
+        return None
+
+    def part(self):
+        return 0.5
+
+    def download(self, progress, go_on):
+        self.downloads += 1
+        while go_on():
+            progress(0.6)
+            time.sleep(0.01)
+            if self.finish.is_set():
+                self.here = True
+                return self.name
+        return None
+
+
 class Speech(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.told = []
-        self.core = core.Core(Settings(Path(folder.name) / "settings.json"), lambda e, v: self.told.append((e, v)))
-        self.whispers = [PretendedWhisper("with graphics card"), PretendedWhisper("without")]
+        self.whispers = {}  # by model: the first one uses the graphics card
+        self.models = {"small": PretendedModel("Small", False), "medium": PretendedModel("Medium", True)}
         for where, name, fake in (
-            (core.speech, "find_model", lambda: "model"),
-            (core.speech, "engines", lambda model: iter(self.whispers)),
+            (core, "MODELS", self.models),
+            (core.speech, "engines", lambda model: iter(self.whispers[model])),
             (core, "RETRY_SECONDS", 0.05),
         ):
             patch = mock.patch.object(where, name, fake)
             patch.start()
             self.addCleanup(patch.stop)
+        for m in self.models.values():
+            self.whispers[m.name] = [PretendedWhisper(m.name + " with graphics card"), PretendedWhisper(m.name + " without")]
+        self.make(folder.name)
+
+    def make(self, folder, **settings):
+        self.settings = Settings(Path(folder) / "settings.json")
+        for name, value in settings.items():
+            self.settings[name] = value
+        self.core = core.Core(self.settings, lambda e, v: self.told.append((e, v)))
+
+    def start(self, go_on=True):
+        if go_on:
+            for pair in self.whispers.values():
+                pair[0].go_on.set()
+        self.core.threads[0].start()
+        self.core.threads[2].start()
+        self.addCleanup(self.finish)
+
+    def finish(self):
+        self.core.stop()
+        for i in (0, 2):
+            self.core.threads[i].join(2)
+            self.assertFalse(self.core.threads[i].is_alive())
+        self.assertFalse(any(w.running for pair in self.whispers.values() for w in pair))
+
+    def wait_for(self, event, value, after=0):
+        end = time.monotonic() + 3
+        while (event, value) not in self.told[after:]:
+            self.assertLess(time.monotonic(), end, f"never {event} {value}: {self.told[-5:]}")
+            time.sleep(0.01)
 
     def test_closing_while_it_loads_leaves_nothing_behind(self):
-        self.core.threads[0].start()
+        self.start(go_on=False)
         time.sleep(0.1)
-        self.assertTrue(self.whispers[0].running)
-        self.core.stop()
-        self.core.threads[0].join(2)
-        self.assertEqual([w.running for w in self.whispers], [False, False])
+        self.assertTrue(self.whispers["Medium"][0].running)
 
     def test_cancel_and_download_later(self):
-        self.whispers[0].go_on.set()
-        tries, finish = [], threading.Event()
-
-        def download_model(progress, go_on):
-            tries.append(1)
-            while go_on():
-                progress(0.5)
-                time.sleep(0.01)
-                if finish.is_set():
-                    return "model"
-            return None
-
-        def wait_for(event, value):
-            end = time.monotonic() + 3
-            while (event, value) not in self.told:
-                self.assertLess(time.monotonic(), end, f"never {event} {value}: {self.told[-5:]}")
-                time.sleep(0.01)
-
-        for name, fake in (("find_model", lambda: None), ("reuse_model", lambda: None), ("part_here", lambda: 0.5),
-                           ("download_model", download_model)):  # fmt: skip
-            patch = mock.patch.object(core.speech, name, fake)
-            patch.start()
-            self.addCleanup(patch.stop)
-        self.core.threads[0].start()
-        wait_for("download", 0.5)
+        medium = self.models["medium"]
+        medium.here = False
+        self.start()
+        self.wait_for("download", ("medium", 0.6))
         self.core.cancel_download()
         time.sleep(0.1)
-        self.assertEqual(self.told[-1], ("no model", 0.5))
-        self.assertFalse(Settings(self.core.settings.path)["download"])  # it stays cancelled when the app opens again
-        time.sleep(0.1)
-        self.assertEqual(len(tries), 1)
+        self.assertEqual(self.told[-1], ("no model", ("medium", 0.5)))
+        self.assertFalse(Settings(self.settings.path)["download"])  # it stays cancelled when the app opens again
+        self.assertEqual(medium.downloads, 1)
         self.core._heard("sound", b"")
         self.assertEqual(self.told[-1][0], "problem")
         self.assertTrue(self.core.jobs.empty())  # or it would be typed much later, somewhere else
-        finish.set()
+        medium.finish.set()
         self.core.download()
-        wait_for("activity", "ready")
-        self.assertTrue(Settings(self.core.settings.path)["download"])
-        self.core.stop()
+        self.wait_for("activity", "ready")
+        self.assertTrue(Settings(self.settings.path)["download"])
 
-    def test_closing_while_the_download_is_cancelled(self):
-        self.core.settings["download"] = False
-        self.core = core.Core(self.core.settings, lambda e, v: self.told.append((e, v)))
-        with mock.patch.object(core.speech, "find_model", lambda: None), \
-             mock.patch.object(core.speech, "reuse_model", lambda: None):  # fmt: skip
-            self.core.threads[0].start()
-            time.sleep(0.1)
-            self.assertEqual(self.told[-1][0], "no model")
-            self.core.stop()
-            self.core.threads[0].join(2)
-        self.assertFalse(self.core.threads[0].is_alive())
+    def test_stays_cancelled_when_the_app_opens_again(self):
+        self.models["medium"].here = False
+        self.make(self.settings.path.parent, download=False)
+        self.start()
+        self.wait_for("no model", ("medium", 0.5))
+        self.assertEqual(self.models["medium"].downloads, 0)
+
+    def test_the_old_model_works_until_the_new_one_is_here(self):
+        self.start()
+        self.wait_for("model", "medium")
+        self.core.choose_model("small")
+        self.wait_for("download", ("small", 0.6))
+        self.assertTrue(self.core.ready and self.whispers["Medium"][0].running)
+        self.models["small"].finish.set()
+        self.wait_for("model", "small")
+        self.assertEqual((self.whispers["Medium"][0].running, self.whispers["Small"][0].running), (False, True))
+        self.assertEqual(Settings(self.settings.path)["model"], "small")
+
+    def test_cancel_keeps_the_old_model(self):
+        self.start()
+        self.wait_for("model", "medium")
+        self.core.choose_model("small")
+        self.wait_for("download", ("small", 0.6))
+        self.core.cancel_download()
+        time.sleep(0.1)
+        self.assertEqual(self.told[-1], ("download", None))
+        self.assertEqual((self.settings["model"], self.settings["download"]), ("medium", True))
+        self.assertTrue(self.core.ready and self.whispers["Medium"][0].running)
+
+    def test_goes_back_if_the_new_model_does_not_work(self):
+        self.models["small"].here = True
+        self.whispers["Small"] = [mock.Mock(running=False, start=mock.Mock(side_effect=OSError("too big")))]
+        self.start()
+        self.wait_for("model", "medium")
+        before = len(self.told)
+        with self.assertLogs("core", "ERROR"):
+            self.core.choose_model("small")
+            self.wait_for("model", "medium", before)
+        self.assertEqual([v[0] for e, v in self.told if e == "problem"], ["Small does not work on this computer"])
+        self.assertEqual(self.settings["model"], "medium")
+        self.assertTrue(self.whispers["Medium"][0].running)
 
     def test_unexpected_errors_are_tried_again(self):
-        self.whispers[0].go_on.set()
-        times = []
+        find = mock.Mock(side_effect=[PermissionError("a virus scanner holds the file"), "Medium", "Medium"])
+        with mock.patch.object(self.models["medium"], "find", find), self.assertLogs("core", "ERROR"):
+            self.start()
+            self.wait_for("activity", "ready")
 
-        def find_model():
-            times.append(1)
-            if len(times) == 1:
-                raise PermissionError("a virus scanner holds the file")
-            return "model"
-
-        with mock.patch.object(core.speech, "find_model", find_model), self.assertLogs("core", "ERROR"):
-            self.core.threads[0].start()
-            time.sleep(0.4)
-        self.assertIn(("activity", "ready"), self.told)
-        self.core.stop()
+    def test_an_unknown_model_in_the_settings(self):
+        self.make(self.settings.path.parent, model="gigantic")
+        self.assertEqual(self.settings["model"], "medium")
 
 
 if __name__ == "__main__":

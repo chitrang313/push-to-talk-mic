@@ -22,24 +22,30 @@ class StateTest(unittest.TestCase):
 
     def test_first_start(self):
         self.assertEqual(self.after(("activity", "starting")).title, "Looking for your mic")
-        self.after(("download", 0.43))
+        self.after(("download", ("medium", 0.43)))
         self.assertEqual(self.state.note(), ("Speech model: 43% of 547 MB.", "Cancel"))
         view = self.after(("connection", "USB"))
         self.assertIn("43%", view.hint)
         self.assertEqual((view.button, view.part), ("Cancel", 0.43))
-        self.assertEqual(self.after(("activity", "starting")).title, "Getting ready")
+        self.assertEqual(self.after(("download", None)).title, "Getting ready")
         self.assertEqual(self.after(("status", ("OK", 0.0)), ("activity", "ready")).title, "Ready")
         self.assertEqual(self.state.note(), ("", ""))
 
     def test_cancelled_download(self):
-        self.after(("activity", "starting"), ("download", 0.15), ("no model", 0.152))
+        self.after(("activity", "starting"), ("download", ("medium", 0.15)), ("no model", ("medium", 0.152)))
         self.assertEqual(self.state.note()[1], "Download")
         view = self.after(("connection", "USB"))
         self.assertEqual((view.title, view.button), ("Speech model missing", "Download"))
         self.assertIn("83 of 547 MB", view.hint)
-        self.assertNotIn(" 0 of", self.after(("no model", 0.0)).hint)
-        self.assertEqual(self.after(("download", 0.152)).button, "Cancel")
-        self.assertEqual(self.after(("activity", "starting")).title, "Getting ready")
+        self.assertNotIn(" 0 of", self.after(("no model", ("medium", 0.0))).hint)
+        self.assertEqual(self.after(("download", ("medium", 0.152))).button, "Cancel")
+
+    def test_another_model(self):
+        self.after(*self.READY, ("model", "medium"))
+        self.assertEqual(self.after(("download", ("large", 0.5))).title, "Ready")  # you can go on talking
+        self.assertEqual(self.after(("download", None), ("activity", "starting")).title, "Getting ready")
+        self.after(("model", "large"), ("activity", "ready"))
+        self.assertEqual((self.state.view().title, self.state.model), ("Ready", "large"))
 
     def test_one_recording(self):
         self.after(*self.READY)

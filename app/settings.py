@@ -19,7 +19,7 @@ else:
 
 class Settings:
     # mic: the lasting key of yours. download: False after you cancelled it, so it does not start by itself again
-    DEFAULTS = {"language": "auto", "connect": "auto", "mic": "", "download": True}
+    DEFAULTS = {"language": "auto", "connect": "auto", "mic": "", "model": "medium", "download": True}
 
     def __init__(self, path=None):
         self.path = Path(path or FOLDER / "settings.json")

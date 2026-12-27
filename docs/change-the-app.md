@@ -43,13 +43,15 @@ To try out a change in the speech settings, `app/tests/bench.py` measures speed 
 | File | Job |
 |---|---|
 | `app/main.py` | Starts the app |
-| `app/window.py` | Draws the window |
+| `app/window.py`, `app/chooser.py` | Draw the window, and the page with the speech models |
+| `app/style.py` | Colours and letters |
 | `app/state.py` | Decides what the window says |
 | `app/core.py` | Connects, listens, converts and types |
 | `app/devices.py` | USB and Bluetooth |
 | `app/secret.py` | Encrypts what goes by Bluetooth |
 | `app/link.py` | Understands the mic's messages |
-| `app/speech.py` | Downloads the model and runs Whisper |
+| `app/model.py` | The three speech models, and their download |
+| `app/speech.py` | Runs Whisper |
 | `app/keyboard.py` | Types the text |
 | `firmware/push_to_talk/` | The program on the ESP32-S3 |
 | `build/` | Makes the installer |

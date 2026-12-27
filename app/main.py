@@ -10,6 +10,7 @@ from pathlib import Path
 
 import settings
 import speech
+from model import FIRST, MODELS
 
 
 def write_log():
@@ -51,7 +52,7 @@ def check(sound_file, result_file):
         with wave.open(sound_file) as file:
             sound = file.readframes(file.getnframes())
         start = time.perf_counter()
-        engine = speech.start_whisper(speech.find_model(), "en")
+        engine = speech.start_whisper(MODELS[FIRST].find(), "en")
         ready = time.perf_counter()
         text = speech.speech_only(engine.text(sound, "en"))
         done = time.perf_counter()

@@ -7,20 +7,16 @@ import tkinter as tk
 from collections import deque
 
 import settings as files
+from chooser import Chooser
+from model import MODELS
 from state import State
+from style import DIM, FAINT_INK, FONT, GOLD, HAND, INK, LIGHTS, MASK, SILK, TEXT_FONT, TRACE
 
-MASK, TRACE, SILK, DIM = "#0E3A35", "#1D5A50", "#EFF5EF", "#A6C6BC"  # board, copper under it, print, faint print
-GOLD, INK, FAINT_INK = "#E2B24C", "#12302C", "#55736C"
-LIGHTS = {"green": "#5BDB8C", "red": "#FF5547", "gold": GOLD, "blue": "#62B0FF", "yellow": "#FFCB45", "off": "#35706A"}
 STEPS = ("listening", "converting", "typed")
 LANGUAGES = {"auto": "Automatic", "en": "English", "hi": "Hindi"}
 WAYS = {"auto": "Automatic", "bluetooth": "Bluetooth", "usb": "USB cable"}
 
 WIDTH, HEAD, FRAME_MS, KEEP = 430, 236, 33, 50
-if sys.platform == "darwin":
-    FONT, TEXT_FONT, HAND = "DIN Alternate", "Helvetica Neue", "pointinghand"
-else:
-    FONT, TEXT_FONT, HAND = "Bahnschrift", "Segoe UI", "hand2"
 
 
 def _rgb(colour):
@@ -44,38 +40,47 @@ def disc(size, layers, background):
     return tk.PhotoImage(data=b"P6 %d %d 255\n" % (size, size) + pixels, format="ppm")
 
 
-class Choice(tk.Frame):
-    """A setting with a small menu. Works with mouse and keyboard, and looks the same on Windows and Mac."""
+class Setting(tk.Frame):
+    """Its name and its value. A click opens something. Works with mouse and keyboard, the same on Windows and Mac."""
 
-    def __init__(self, parent, window, name, options, value, chosen, extra=()):
+    def __init__(self, parent, window, name, open_it):
         super().__init__(parent, bg=MASK)
-        self.options, self.chosen = options, chosen
         tk.Label(self, text=name, bg=MASK, fg=DIM, font=window.font(10)).pack(anchor="w")
         self.label = tk.Label(self, bg=MASK, fg=SILK, font=window.font(12), cursor=HAND, takefocus=1,
                               highlightthickness=1, highlightbackground=MASK, highlightcolor=GOLD)  # fmt: skip
         self.label.pack(anchor="w")
+        for event in ("<Button-1>", "<space>", "<Return>", "<Down>"):
+            self.label.bind(event, lambda _: open_it())
+
+    def say(self, text):
+        self.label.config(text=text + "  \u25be")
+
+
+class Choice(Setting):
+    """A setting with a small menu."""
+
+    def __init__(self, parent, window, name, options, value, chosen, extra=()):
+        super().__init__(parent, window, name, self.open)
+        self.options, self.chosen = options, chosen
         self.menu = tk.Menu(self, tearoff=False, font=window.font(11))
         for key, text in options.items():
             self.menu.add_command(label=text, command=lambda key=key: self.choose(key))
         for text, action in extra:
             self.menu.add_separator()
             self.menu.add_command(label=text, command=action)
-        for event in ("<Button-1>", "<space>", "<Return>", "<Down>"):
-            self.label.bind(event, self.open)
-        self.show(value)
+        self.say(options[value])
 
-    def show(self, value):
-        self.label.config(text=self.options[value] + "  \u25be")
-
-    def open(self, _):
+    def open(self):
         self.menu.tk_popup(self.label.winfo_rootx(), self.label.winfo_rooty() + self.label.winfo_height())
 
     def choose(self, value):
-        self.show(value)
+        self.say(self.options[value])
         self.chosen(value)
 
 
 class Window:
+    is_mac = sys.platform == "darwin"
+
     def __init__(self, settings, core_factory):
         if sys.platform == "win32":
             import ctypes
@@ -91,6 +96,7 @@ class Window:
         self.loud = 0.0
         self.busy = 0
         self.drawn = None
+        self.chooser = None
         self._pictures()
         self._build()
         self.core = core_factory(lambda event, value: self.news.put((event, value)))
@@ -103,8 +109,8 @@ class Window:
         if sys.platform == "darwin":
             root.createcommand("::tk::mac::Quit", self.close)
             root.createcommand("::tk::mac::ReopenApplication", root.deiconify)
-        root.bind("<FocusIn>", lambda _: self._in_front(True))
-        root.bind("<FocusOut>", lambda _: self._in_front(False))
+        root.bind("<FocusIn>", lambda _: self.in_front(True))
+        root.bind("<FocusOut>", lambda _: self.in_front(False))
 
     def px(self, size):
         return round(size * self.scale)
@@ -124,6 +130,8 @@ class Window:
         self.pad = {
             on: disc(size, [(r, 1.2, GOLD if on else TRACE, 1), (r * 0.45, 1.2, MASK, 1)], MASK) for on in (True, False)
         }
+        size, r = self.px(12), self.px(4)
+        self.dot = {on: disc(size, [(r, 1.2, GOLD if on else TRACE, 1)], MASK) for on in (True, False)}
         self.icon = disc(64, [(31, 1.2, MASK, 1), (23, 1.2, GOLD, 1), (12, 1.2, MASK, 1)], "#0E3A35")
 
     def _build(self):
@@ -143,14 +151,17 @@ class Window:
             self.head.tag_bind(tag, "<Enter>", lambda _: self.head.config(cursor=HAND))
             self.head.tag_bind(tag, "<Leave>", lambda _: self.head.config(cursor=""))
 
-        self.settings_row = tk.Frame(root, bg=MASK, padx=px(24), pady=px(14))
-        self.settings_row.pack(side="bottom", fill="x")
-        Choice(self.settings_row, self, "Language you speak", LANGUAGES, self._valid("language", LANGUAGES),
-               lambda v: self._set("language", v)).pack(side="left")  # fmt: skip
-        Choice(self.settings_row, self, "Connect by", WAYS, self._valid("connect", WAYS),
-               lambda v: self._set("connect", v), [("Use a new mic", lambda: self.core.forget_mic())]).pack(side="left", padx=px(32))  # fmt: skip
+        below = tk.Frame(root, bg=MASK, padx=px(24), pady=px(14))
+        below.pack(side="bottom", fill="x")
+        below.columnconfigure((0, 1), weight=1, uniform="half")
+        Choice(below, self, "Language you speak", LANGUAGES, self._valid("language", LANGUAGES),
+               lambda v: self._set("language", v)).grid(row=0, column=0, sticky="w")  # fmt: skip
+        Choice(below, self, "Connect by", WAYS, self._valid("connect", WAYS), lambda v: self._set("connect", v),
+               [("Use a new mic", lambda: self.core.forget_mic())]).grid(row=0, column=1, sticky="w")  # fmt: skip
+        self.model_setting = Setting(below, self, "Speech model", self.choose_model)
+        self.model_setting.grid(row=1, column=0, sticky="w", pady=(px(10), 0))
         if files.can_autostart:
-            self._autostart_choice()
+            self._autostart_choice(below).grid(row=1, column=1, sticky="sw")
 
         paper = tk.Frame(root, bg=SILK)
         paper.pack(fill="both", expand=True, padx=px(16))
@@ -169,13 +180,12 @@ class Window:
         self.said.bind("<Key>", self._reading_only)
         self.empty = True
 
-    def _autostart_choice(self):
+    def _autostart_choice(self, parent):
         on = tk.BooleanVar(value=files.autostarts())
-        box = tk.Checkbutton(self.settings_row, text="Open at start-up", variable=on, bg=MASK, fg=SILK, selectcolor=MASK,
-                             activebackground=MASK, activeforeground=SILK, font=self.font(12), bd=0, cursor=HAND,
-                             highlightthickness=1, highlightbackground=MASK, highlightcolor=GOLD,
-                             command=lambda: files.set_autostart(on.get()))  # fmt: skip
-        box.pack(side="right", anchor="s")
+        return tk.Checkbutton(parent, text="Open at start-up", variable=on, bg=MASK, fg=SILK, selectcolor=MASK,
+                              activebackground=MASK, activeforeground=SILK, font=self.font(12), bd=0, cursor=HAND,
+                              highlightthickness=1, highlightbackground=MASK, highlightcolor=GOLD, padx=0,
+                              command=lambda: files.set_autostart(on.get()))  # fmt: skip
 
     def _valid(self, name, options):
         if self.settings[name] not in options:
@@ -187,8 +197,22 @@ class Window:
         if name == "connect":
             self.core.reconnect()
 
+    def choose_model(self):
+        if self.chooser and self.chooser.winfo_exists():
+            self.chooser.lift()
+        else:
+            self.chooser = Chooser(self)
+
+    def _show_model(self):
+        """The name in the settings, with how much has arrived while it is being downloaded."""
+        chosen = self.settings["model"]
+        coming = self.state.download is not None and not self.state.cancelled and self.state.wanted == chosen
+        self.model_setting.say(MODELS[chosen].name + (f", {self.state.download:.0%}" if coming else ""))
+        if self.chooser and self.chooser.winfo_exists():
+            self.chooser.refresh()
+
     # ---------- What happens ----------
-    def _in_front(self, yes):
+    def in_front(self, yes):
         self.core.in_front = yes
 
     def _tick(self):
@@ -238,10 +262,12 @@ class Window:
             self.levels.appendleft(self.loud)
         self.loud = 0.0
         moving = listening or view.step == "converting"
-        now = (view, self.state.connection, self.state.battery, self.state.note(), self.head.winfo_width())
+        now = (view, self.state.connection, self.state.battery, self.state.note(), self.head.winfo_width(),
+               self.settings["model"], self.state.model, self.state.download, self.state.cancelled)  # fmt: skip
         if now == self.drawn and not moving:
             return  # nothing changed, so use no power
         self.drawn = now
+        self._show_model()
         c, px, width = self.head, self.px, self.head.winfo_width()
         c.delete("all")
         self.clickable = {"button": view.button, "link": self.state.note()[1]}

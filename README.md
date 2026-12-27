@@ -20,7 +20,7 @@ Get the newest app from the **[download page](https://github.com/chitrang313/pus
 | Windows | `Push-to-talk-mic-Windows.exe` | Windows 10 (2004) or 11, 64-bit |
 | Mac | `Push-to-talk-mic-Mac.dmg` | macOS 13 or newer, Apple M1 or newer |
 
-Keep about 1 GB of disk space free. A graphics card is not needed, but it makes the text come much faster.
+Keep about 1 GB of disk space free, or 2 GB for the large speech model. A graphics card is not needed, but it makes the text come much faster.
 
 ### Windows
 
@@ -42,11 +42,11 @@ After you install a newer version, macOS can forget the Accessibility permission
 
 <img src="docs/first-start.png" alt="The first start: the speech model is being downloaded" width="430">
 
-The app downloads the speech model once (547 MB). If the internet drops, it carries on from the same place. After that, the app works without internet.
+The app downloads the speech model once (547 MB). [Two others](#choose-a-speech-model) are there for smaller and stronger computers. If the internet drops, it carries on from the same place. After that, the app works without internet.
 
 - **Not now?** Click **Cancel**. What has arrived is kept, and nothing is downloaded until you click **Download**. Then it carries on from there.
 - **A new version of the app** uses the model you have. It is not downloaded again.
-- **You have the file already?** The app looks for `ggml-large-v3-turbo-q5_0.bin` in its own folder, among the models of Hugging Face, and on Windows also in **Downloads**. It checks the file and uses it.
+- **You have the file already?** The app looks for the file of the model (such as `ggml-large-v3-turbo-q5_0.bin`) in its own folder, among the models of Hugging Face, and on Windows also in **Downloads**. It checks the file and uses it.
 
 ## 2. Connect the mic
 
@@ -87,7 +87,7 @@ The light in the app and the light on the mic use the same colours.
 | **Bluetooth does not answer** | The Bluetooth of this computer is stuck | Click **Restart Bluetooth**, or use the cable |
 | **Plug in the USB cable** | This computer has no Bluetooth, or it is off | Use the cable, or switch Bluetooth on |
 | **Press the button on your mic** | This computer is new for the mic | Press the button once |
-| **Downloading the speech model** | Only at the first start | Wait, or click **Cancel** |
+| **Downloading the speech model** | At the first start | Wait, or click **Cancel** |
 | **Speech model missing** | You cancelled the download | Click **Download** to carry on |
 | **Getting ready** | The speech model is loading | Wait a few seconds |
 | **Ready** | All is well | Hold the button and talk |
@@ -119,7 +119,30 @@ They are at the bottom of the app window.
 
 - **Language you speak:** choose English or Hindi if you always speak the same one. The text comes a little sooner, and the app never guesses wrong.
 - **Connect by:** Automatic takes the cable if it is plugged in, and Bluetooth if not. **Use a new mic** forgets the old mic and connects to another one.
+- **Speech model:** see below.
 - **Open at start-up:** the app starts with your computer, minimised.
+
+### Choose a speech model
+
+<img src="docs/speech-models.png" alt="The page with the three speech models" width="467">
+
+Click **Speech model** at the bottom of the app window. The app marks the one that suits your computer.
+
+| | Small | Medium | Large |
+|---|---|---|---|
+| Download | 181 MB | 547 MB | 1031 MB |
+| Graphics memory it uses | 0.4 GB | 0.8 GB | 1.6 GB |
+| Time for a sentence, with a graphics card (RTX 3050) | 0.13 s | 0.35 s | 0.54 s |
+| Time for a sentence, without one (Ryzen 5 3600) | 2.5 s | 11.6 s | not measured |
+| Wrong English words, quiet room | 4 of 146 | 1 of 146 | 0 of 146 |
+| Wrong English words, quiet voice in noise | 24 of 146 | 10 of 146 | 7 of 146 |
+| Hindi (our estimate, not measured yet) | weak | good | best |
+
+The English words were spoken by two computer voices with an Indian accent. Your own voice can give other numbers.
+
+- You can go on talking with the old model while a new one is downloaded. **Cancel** keeps the old one.
+- If a model does not work on your computer, the app goes back to the one before.
+- Every model you downloaded stays on your disk, so you can switch back at once. To free the space, delete its `ggml-….bin` file in the [app's folder](#fix-a-problem).
 
 ## Battery
 
@@ -141,9 +164,9 @@ They are at the bottom of the app window.
 
 **The text appears in the app, but not in my window.** Click in your window first. On Windows, a program that runs as administrator does not accept typing from normal apps. On a Mac, check the Accessibility permission. You can always click **Copy**.
 
-**Wrong words.** Hold the mic about a hand away from your mouth. Choose your language in the settings.
+**Wrong words.** Hold the mic about a hand away from your mouth. Choose your language in the settings, or a larger [speech model](#choose-a-speech-model).
 
-**The text comes slowly.** Without a graphics card, the computer needs much longer: from a few seconds to half a minute on a very small one. Say shorter parts.
+**The text comes slowly.** Without a graphics card, the computer needs much longer: from a few seconds to half a minute on a very small one. Choose the small [speech model](#choose-a-speech-model), and say shorter parts.
 
 **Something else.** The app keeps notes about problems, never about what you say, in `log.txt`:
 Windows `%LOCALAPPDATA%\Push-to-talk mic`, Mac `~/Library/Application Support/Push-to-talk mic`.
@@ -156,7 +179,7 @@ Windows `%LOCALAPPDATA%\Push-to-talk mic`, Mac `~/Library/Application Support/Pu
 
 ## Remove the app
 
-- **Windows:** Settings > Apps > Installed apps > Push-to-talk mic > Uninstall. It asks if the speech model should go too.
+- **Windows:** Settings > Apps > Installed apps > Push-to-talk mic > Uninstall. It asks if the speech models should go too.
 - **Mac:** switch off **Open at start-up**, move the app to the Trash, and delete the folder named above.
 
 ## What is tested
@@ -167,6 +190,7 @@ Windows `%LOCALAPPDATA%\Push-to-talk mic`, Mac `~/Library/Application Support/Pu
 | Windows app | Every build is installed, opened and removed on a GitHub computer, and must understand a real recording |
 | Mac app | Every build is installed on a GitHub computer, and must understand a real recording. Not tried by a person yet |
 | Bluetooth, encrypted | Works, tested with the real mic on Windows 11: connected in about 1.3 seconds. Not tried on a Mac yet |
+| The three speech models, and switching between them | Works on Windows 11 with a graphics card, tested with recordings. Not tried on a Mac yet |
 | **Restart Bluetooth** button | Not tested yet |
 | Running from the battery, and the percentage | Not tested yet |
 | Gujarati to English | Planned |

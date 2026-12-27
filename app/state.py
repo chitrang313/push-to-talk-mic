@@ -4,9 +4,9 @@ import time
 from dataclasses import dataclass
 
 from devices import can_restart_bluetooth
+from model import FIRST, MODELS
 
 READY, TALK, WORK, ASK, FAULT, NONE = "green", "red", "gold", "blue", "yellow", "off"
-MODEL_MB = 547
 
 MIC_FAULTS = {
     "NODATA": ("No signal from the microphone", "Check its SD, SCK, WS and VDD wires."),
@@ -49,7 +49,9 @@ class State:
         self.since = now()
         self.ready = False  # speech to text is loaded
         self.mic, self.volts = "WAIT", 0.0
-        self.download = None  # 0 to 1, how much of the speech model is here
+        self.model = None  # the speech model in use
+        self.wanted = FIRST  # the one that is being downloaded
+        self.download = None  # 0 to 1, how much of that is here
         self.cancelled = False
         self.seconds = 0.0
         self.problem = None
@@ -63,13 +65,16 @@ class State:
             self.connection = value
         elif event == "activity":
             if value == "starting":
-                self.download, self.cancelled = None, False
+                self.ready = False
             elif value == "ready":
                 self.ready = True
             else:
                 self._now_doing(value)
         elif event in ("download", "no model"):
-            self.download, self.cancelled = value, event == "no model"
+            self.wanted, self.download = value or (self.wanted, None)
+            self.cancelled = event == "no model"
+        elif event == "model":
+            self.model = value
         elif event == "status":
             self.mic, self.volts = value
             if self.activity == "approve":
@@ -122,11 +127,12 @@ class State:
         return View(READY, "Ready", "Hold the button and talk. Press twice for Enter.")
 
     def _download_text(self):
-        return f"{self.download:.0%} of {MODEL_MB} MB."
+        return f"{self.download:.0%} of {MODELS[self.wanted].mb} MB."
 
     def _missing_text(self):
-        here = round(self.download * MODEL_MB)
-        size = f"{here} of {MODEL_MB} MB are here already." if here else f"It is {MODEL_MB} MB."
+        size = MODELS[self.wanted].mb
+        here = round(self.download * size)
+        size = f"{here} of {size} MB are here already." if here else f"It is {size} MB."
         return "The app needs it to turn your voice into text. " + size
 
     def _not_connected(self):
