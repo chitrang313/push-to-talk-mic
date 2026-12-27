@@ -187,7 +187,7 @@ Windows `%LOCALAPPDATA%\Push-to-talk mic`, Mac `~/Library/Application Support/Pu
 | Part | State |
 |---|---|
 | USB cable | Works, tested with the real mic on Windows 11 |
-| Windows app | Every build is installed, opened and removed on a GitHub computer, and must understand a real recording |
+| Windows app | Every build is installed, opened and removed on a GitHub computer, and must understand a real recording. Used by a person with the real mic, in English and Hindi |
 | Mac app | Every build is installed on a GitHub computer, and must understand a real recording. Not tried by a person yet |
 | Bluetooth, encrypted | Works, tested with the real mic on Windows 11: connected in about 1.3 seconds. Not tried on a Mac yet |
 | The three speech models, and switching between them | Works on Windows 11 with a graphics card, tested with recordings. Not tried on a Mac yet |
