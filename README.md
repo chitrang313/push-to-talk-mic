@@ -161,7 +161,7 @@ Windows `%LOCALAPPDATA%\Push-to-talk mic`, Mac `~/Library/Application Support/Pu
 | USB cable | Works, tested with the real mic on Windows 11 |
 | Windows app | Every build is installed, opened and removed on a GitHub computer, and must understand a real recording |
 | Mac app | Every build is installed on a GitHub computer, and must understand a real recording. Not tried by a person yet |
-| Bluetooth | The first version worked. Its encryption is new since then, and is tested by cable only, not by radio yet |
+| Bluetooth, encrypted | Works, tested with the real mic on Windows 11: connected in about 1.3 seconds. Not tried on a Mac yet |
 | **Restart Bluetooth** button | Not tested yet |
 | Running from the battery, and the percentage | Not tested yet |
 | Gujarati to English | Planned |

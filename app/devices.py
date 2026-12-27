@@ -21,6 +21,7 @@ TO_PC = "7a1c0002-52f4-4e0b-9c1d-5a7b3e9f2c10"
 FROM_PC = "7a1c0003-52f4-4e0b-9c1d-5a7b3e9f2c10"
 HELLO = b"live\n"  # the mic sends to an app that says this every 2 seconds
 FIRST_HELLO = HELLO + b"status\n"
+GOODBYE = b"bye\n"  # the mic is free for the next app at once
 
 SEARCH_SECONDS = 3
 CONNECT_SECONDS = 12  # longer than Windows itself needs to give up. Stopping it halfway can hang older adapters
@@ -76,7 +77,7 @@ class UsbDevice:
 
     def close(self):
         try:
-            self.port.write(b"bye\n")  # the mic shows up by Bluetooth again at once
+            self.port.write(GOODBYE)
         except (serial.SerialException, OSError):
             pass
         self.port.close()
@@ -224,6 +225,10 @@ class BluetoothDevice:
         _background.run(client.write_gatt_char(FROM_PC, self.secret.lock(words), response=False), 5)
 
     def close(self):
+        try:
+            self.hello(GOODBYE)
+        except Lost:
+            pass
         try:
             _background.run(self._drop(), 5)
         except Lost:

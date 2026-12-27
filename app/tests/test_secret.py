@@ -148,6 +148,7 @@ class BluetoothTest(unittest.TestCase):
         self.assertEqual(Link().feed(device.read()), [("status", ("OK", 3.91))])
         self.assertEqual((mic.said, device.key), (b"live\nstatus\n", public(mic.own)))
         device.close()
+        self.assertEqual(mic.said, b"bye\n")
         with self.assertRaises(devices.Lost):
             device.read()
 

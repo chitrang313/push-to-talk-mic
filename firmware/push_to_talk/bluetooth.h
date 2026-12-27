@@ -11,6 +11,7 @@
 #include "secret.h"
 
 const char *const BLE_NAME = "Push-to-talk mic";
+const int32_t SILENT_LIMIT = 8000;  // ms. The app says something every 2 seconds
 const char *const BLE_SERVICE = "7a1c0001-52f4-4e0b-9c1d-5a7b3e9f2c10";
 const char *const BLE_TO_PC = "7a1c0002-52f4-4e0b-9c1d-5a7b3e9f2c10";
 const char *const BLE_FROM_PC = "7a1c0003-52f4-4e0b-9c1d-5a7b3e9f2c10";
@@ -35,12 +36,22 @@ class BleLink : public Stream, BLECharacteristicCallbacks {
   }
 
   // Call this often. A PC can find the board only while no PC is connected, here or by cable (then wanted
-  // is false). After a link ends the board
-  // stays hidden for a moment: some Bluetooth adapters hang if they connect again in the same instant.
+  // is false). After a link ends the board stays hidden for a moment: some Bluetooth adapters hang if they
+  // connect again in the same instant.
   // The library alone does not manage this. It shows the board while an older adapter is still connected.
   void keepVisible(bool wanted) {
-    bool linked = false;
-    for (int i = 0; i <= CONFIG_BT_NIMBLE_MAX_CONNECTIONS; i++) linked |= ble_gap_conn_find(i, nullptr) == 0;
+    const bool wasLinked = linked;
+    linked = false;
+    for (int i = 0; i <= CONFIG_BT_NIMBLE_MAX_CONNECTIONS; i++) {
+      if (ble_gap_conn_find(i, nullptr)) continue;
+      linked = true;
+      // If an app crashes, Windows holds the link for about 25 seconds. Nobody could connect all that time.
+      if (wasLinked && int32_t(millis() - heardAt) > SILENT_LIMIT) {  // signed: a word may arrive right now
+        ble_gap_terminate(i, BLE_ERR_REM_USER_CONN_TERM);
+        heardAt = millis();
+      }
+    }
+    if (linked && !wasLinked) heardAt = millis();
     if (linked) lastLinked = millis();
     const bool show = wanted && !linked && (!lastLinked || millis() - lastLinked > 400);
     if (show == (bool)ble_gap_adv_active()) return;
@@ -113,6 +124,8 @@ class BleLink : public Stream, BLECharacteristicCallbacks {
   StreamBufferHandle_t text = nullptr;      // unlocked
   Secret secret;
   volatile int link = -1;
+  bool linked = false;             // to any PC, even one that says nothing
+  volatile uint32_t heardAt = 0;   // when that PC last said something
   uint32_t lastLinked = 0;
 
   bool busy() const { return link < 0 || os_msys_num_free() < 6; }  // the link needs some memory for itself
@@ -123,6 +136,7 @@ class BleLink : public Stream, BLECharacteristicCallbacks {
   }
 
   void onWrite(BLECharacteristic *c, ble_gap_conn_desc *d) override {
+    heardAt = millis();
     if (d->conn_handle != link || c->getData()[0] == 1) {
       link = d->conn_handle;
       ble_gap_upd_params fast = {};

@@ -443,7 +443,10 @@ void readCommands() {
       if (!strcmp(p.line, "live")) heardProgram(p, true);  // the app
       else if (!strcmp(p.line, "app")) heardProgram(p, false);  // mic.ps1
       else if (!strcmp(p.line, "status")) sendStatus();
-      else if (!strcmp(p.line, "bye")) p.app = p.live = false;  // the app closed
+      else if (!strcmp(p.line, "bye")) {  // the app closed
+        p.app = p.live = false;
+        if (&p == &wireless) ble.drop();  // Windows would hold the link for another 3 seconds
+      }
       else if (!strncmp(p.line, "key ", 4) && &p != &wireless) swapKeys(p);
       else if (!strcmp(p.line, "?")) printReport();
     }
