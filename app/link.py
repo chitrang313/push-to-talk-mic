@@ -6,7 +6,7 @@ from array import array
 
 RATE = 16000  # sound samples per second, 16 bits each
 
-_SIGNAL = re.compile(r"@(START SQUEEZED|START|ENTER|APPROVE|MIC ([0-9a-f]{64})|STATUS (\w+) ([\d.]+)|([SQ]) (\d+)|END (\d+) ([0-9A-F]{8}))$")
+_SIGNAL = re.compile(r"@(START SQUEEZED|START|ENTER|LINE|BULLET|SLEEP|APPROVE|MIC ([0-9a-f]{64})|STATUS (\w+) ([\d.]+)|([SQ]) (\d+)|END (\d+) ([0-9A-F]{8}))$")
 _MOVE = (-1, -1, -1, -1, 2, 4, 6, 8) * 2
 _STEP = (
     7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107,
@@ -52,7 +52,8 @@ class Link:
     """Takes bytes, in pieces of any size, and gives back what happened as (event, value) pairs.
 
     start: the button is held        piece: the next bit of sound      sound: the whole recording
-    damaged: a recording was lost    enter: pressed twice              approve: the mic wants a button press
+    damaged: a recording was lost    approve: the mic wants a button press
+    line, enter, bullet: 1, 2 or 3 short presses                       sleep: nobody used it for a while
     status: (mic, battery volts)     mic: its lasting key, by USB only
     """
 

@@ -28,6 +28,9 @@ STEADY_DB = 8  # speech goes up and down by 15 dB and more, a fan or an empty ro
 # Whisper normally works through 30 seconds, however short you talk. Less gives the same words sooner. But with only
 # 5 seconds more than your speech it makes more mistakes in Hindi, and with less than 10 in all it writes "Yes. Yes."
 SPARE_SECONDS, LEAST_SECONDS = 9, 15
+SURE = 0.9  # English is never less than that, unless it is one short word or full of noise
+A_BIT = 0.03  # of the chance for English. Real English has no Hindi in it at all
+WORDS_SECONDS = 2.2  # with your words, shorter speech in noise got half as many mistakes again. Longer speech got fewer
 HERE = Path(getattr(sys, "_MEIPASS", Path(__file__).parent))  # where a packed app keeps its parts
 HIDDEN = {"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform == "win32" else {}
 
@@ -53,6 +56,18 @@ def speech_only(text):
     text = " ".join(text.split())
     without_notes = re.sub(r"\*[^*]*\*|\[[^\]]*\]|\([^)]*\)", "", text)
     return text if any(c.isalnum() for c in without_notes) else ""
+
+
+def heard_language(chances, last):
+    """English or Hindi, from Whisper's chance for each of its 99 languages.
+
+    Whisper takes the likeliest of all 99. That goes wrong when you say little: Hindi then becomes Chinese, or it is
+    translated to English. If it is not clear, you most likely go on in the same language as the last time.
+    """
+    english, hindi = chances.get("en", 0), chances.get("hi", 0)
+    if hindi > english * A_BIT:
+        return "hi"
+    return "en" if english >= SURE else last
 
 
 def wav(sound):
@@ -96,6 +111,7 @@ class WhisperServer:
         self.program, self.model, self.options = program, model, options
         self.process = None
         self.over = False
+        self.last = "en"  # the language you spoke the last time
         with socket.socket() as free:
             free.bind(("127.0.0.1", 0))  # only this computer can reach it
             self.port = free.getsockname()[1]
@@ -123,12 +139,25 @@ class WhisperServer:
                 time.sleep(0.1)
         raise Problem(NO_WHISPER, "It took too long to load.")
 
-    def text(self, sound, language):
+    def text(self, sound, language, words="", to_english=False):
+        """What you said. language: "en", "hi" or "auto". words: names it should know."""
+        if language != "auto":
+            return self._ask(sound, language, words, to_english)["text"]
+        # It writes with the language of the last time and tells the chances. Only after a change it has to write again.
+        answer = self._ask(sound, self.last, words, to_english, response_format="verbose_json")
+        before, self.last = self.last, heard_language(answer.get("language_probabilities", {}), self.last)
+        return answer["text"] if self.last == before else self._ask(sound, self.last, words, to_english)["text"]
+
+    def _ask(self, sound, language, words, to_english, **options):
         if self.process.poll() is not None and not self.over:
             self.start()
         edge = "push-to-talk"
         seconds = min(30, max(LEAST_SECONDS, len(sound) / 2 / RATE + SPARE_SECONDS))
-        fields = {"response_format": "json", "language": language, "temperature": "0.0", "audio_ctx": round(seconds * 50)}
+        fields = {"response_format": "json", "language": language, "temperature": "0.0", "audio_ctx": round(seconds * 50), **options}
+        if language != "en":
+            fields["translate"] = "true" if to_english else "false"
+        elif words and len(sound) / 2 / RATE >= WORDS_SECONDS:  # never with Hindi: they turn it into English letters
+            fields["prompt"] = words.rstrip(" ,.") + "."
         body = b"".join(
             f'--{edge}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode() for name, value in fields.items()
         )
@@ -144,7 +173,7 @@ class WhisperServer:
             server.close()
         if "text" not in answer:
             raise Problem(NO_WHISPER, str(answer.get("error", "It gave no text.")))
-        return answer["text"]
+        return answer
 
     def stop(self):
         self.over = True
@@ -154,7 +183,10 @@ class WhisperServer:
 
 
 class WhisperFfmpeg:
-    """An ffmpeg with Whisper inside, for running from source. It loads the model again for every text."""
+    """An ffmpeg with Whisper inside, for running from source. It loads the model again for every text.
+
+    It does not know your words, cannot translate, and guesses between all languages.
+    """
 
     def __init__(self, program, model):
         self.program, self.model = program, model
@@ -175,7 +207,7 @@ class WhisperFfmpeg:
         self.process.stdin.write(bytes(RATE // 5 * 2))  # 0.2 s of silence makes it start loading
         self.process.stdin.flush()
 
-    def text(self, sound, language):
+    def text(self, sound, language, words="", to_english=False):
         self.start(language)
         process, self.process = self.process, None
         try:

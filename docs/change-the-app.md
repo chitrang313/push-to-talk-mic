@@ -43,8 +43,11 @@ To try out a change in the speech settings, `app/tests/bench.py` measures speed 
 | File | Job |
 |---|---|
 | `app/main.py` | Starts the app |
-| `app/window.py`, `app/chooser.py` | Draw the window, and the page with the speech models |
-| `app/style.py` | Colours and letters |
+| `app/window.py`, `app/paper.py` | Draw the window, and the list of your last texts |
+| `app/settings_page.py`, `app/chooser.py` | The pages with the settings and with the speech models |
+| `app/page.py`, `app/pictures.py`, `app/presses.py` | Parts that all pages use, smooth round pictures, and the help for the button |
+| `app/sign.py`, `app/tray.py` | The small sign over other windows, and the icon near the clock (Windows) |
+| `app/style.py` | Colours and letters. To add a colour, add one line to `COLOURS` |
 | `app/state.py` | Decides what the window says |
 | `app/core.py` | Connects, listens, converts and types |
 | `app/devices.py` | USB and Bluetooth |
@@ -52,6 +55,7 @@ To try out a change in the speech settings, `app/tests/bench.py` measures speed 
 | `app/link.py` | Understands the mic's messages |
 | `app/model.py` | The three speech models, and their download |
 | `app/speech.py` | Runs Whisper |
+| `app/spoken.py` | Makes new lines and bullet points when you say them |
 | `app/keyboard.py` | Types the text |
 | `firmware/push_to_talk/` | The program on the ESP32-S3 |
 | `build/` | Makes the installer |

@@ -4,9 +4,11 @@ It reports what happens by calling tell(event, value):
 
 connection  "Bluetooth", "USB", "searching", "no bluetooth", "bluetooth stuck", "restarting",
             "other mic", "usb busy"
-activity    "starting", "ready", "listening", "converting", "typed", "enter", "nothing", "approve"
+activity    "starting", "ready", "listening", "converting", "typed", "line", "enter", "bullet", "nothing",
+            "approve"
 level       0 to 1, how loud you talk
 status      (mic, battery volts)
+asleep      the mic saves its battery until you press its button
 text        (what you said, seconds it took)
 problem     (what is wrong, how to fix it)
 download    (model, 0 to 1), or None if nothing is downloaded any more
@@ -28,6 +30,7 @@ from link import Link
 from model import FIRST, MODELS
 from problem import Problem
 from secret import load_key
+from spoken import BULLET, lay_out
 
 log = logging.getLogger(__name__)
 
@@ -45,6 +48,7 @@ class Core:
         self.running = True
         self.engine = None
         self.in_front = False  # the app window itself has the cursor
+        self.fresh = True  # the cursor is at the start of a line, as far as the app knows
         self.loaded = None  # the speech model that was loaded last
         self.given = None  # the one that the speech thread has, or gets next
         self.ready = False  # it is loaded
@@ -262,6 +266,9 @@ class Core:
                 if event == "status" and device.kind == "Bluetooth":  # it sends this only to an app it has allowed
                     self.settings["mic"] = device.key.hex()
                 self._heard(event, value)
+                if event == "sleep":
+                    self.tell("asleep", None)
+                    raise Lost("asleep")
             if not known and now - began > NOT_OURS_SECONDS and device.kind == "USB":
                 self.not_ours[device.name] = now + 60
                 raise Lost("not the mic")
@@ -271,7 +278,7 @@ class Core:
             self.tell("level", max(0.0, min(1.0, (max(speech.loudness(value)) + 50) / 40)))
         elif event == "start":
             self.tell("activity", "listening")
-        elif event in ("sound", "enter"):
+        elif event in ("sound", "line", "enter", "bullet"):
             if not self.given:  # do not type it much later, somewhere else
                 self.tell("problem", ("The speech model is not here yet", "The app cannot type before it is downloaded."))
                 return
@@ -325,16 +332,16 @@ class Core:
 
     # ---------- Speech to text ----------
     def _work(self):
-        """Handles models, recordings and Enter one by one, in the order they came."""
+        """Handles models, recordings and short presses one by one, in the order they came."""
         while self.running:
             job, value = self.jobs.get()
             try:
                 if job == "model":
                     self._load(value)
-                elif job == "enter":
-                    self._press_enter()
                 elif job == "sound":
                     self._convert(value)
+                else:
+                    self._short_press(job)
             except Problem as error:
                 self.tell("problem", (error.title, error.fix))
             except Exception as error:  # one bad recording must not stop the app
@@ -376,11 +383,15 @@ class Core:
         self.engine = engine
         return self.running
 
-    def _press_enter(self):
+    def _short_press(self, job):
         if self.in_front:
             raise Problem("Click where the text should go", "This app was in front.")
-        press_enter()
-        self.tell("activity", "enter")
+        if job == "enter":
+            press_enter()
+        else:
+            type_text("\n" if job == "line" else BULLET if self.fresh else "\n" + BULLET)
+        self.fresh = job != "bullet"
+        self.tell("activity", job)
 
     def _convert(self, sound):
         start = time.perf_counter()
@@ -388,12 +399,19 @@ class Core:
             self.tell("activity", "nothing")
             return
         self.tell("activity", "converting")
-        text = speech.speech_only(self.engine.text(sound, self.settings["language"]))
+        choices = self.settings
+        to_english = choices["write"] == "english" and MODELS[self.loaded].translates
+        text = speech.speech_only(self.engine.text(sound, choices["language"], choices["words"], to_english))
         if not text:
             self.tell("activity", "nothing")
             return
-        self.tell("text", (text, time.perf_counter() - start))
+        if choices["spoken"]:
+            text = lay_out(text, self.fresh)
+        self.tell("text", (text.strip(), time.perf_counter() - start))
         if self.in_front:
             raise Problem("Click where the text should go", "This app was in front. " + SAVED)
-        type_text(text + " ")
+        type_text(text if choices["enter"] or text[-1].isspace() else text + " ")
+        if choices["enter"]:
+            press_enter()
+        self.fresh = choices["enter"] or text.endswith("\n")
         self.tell("activity", "typed")

@@ -88,6 +88,7 @@ class LinkTest(unittest.TestCase):
 
     def test_signals_between_text_for_people(self):
         events = self.heard(b"SOUND | ### | -28 dB\r\n@STATUS OK 3.91\r\nhello@ENTER\n@APPROVE\n@STATUS SIDE 0.00\n@WHAT 1\n")
+        self.assertEqual(self.heard(b"@LINE\nBUTTON   3 short presses\r\n@BULLET\n@SLEEP\n"), [("line", None), ("bullet", None), ("sleep", None)])
         self.assertEqual(events, [("status", ("OK", 3.91)), ("enter", None), ("approve", None), ("status", ("SIDE", 0.0))])
 
     def test_key_of_the_mic(self):

@@ -58,6 +58,50 @@ class EndTogether(unittest.TestCase):
         self.assertLess(time.monotonic() - start, 10)
 
 
+class LanguageTest(unittest.TestCase):
+    """The chances are real ones, from Whisper's medium model."""
+
+    def test_heard_language(self):
+        for chances, last, right in (
+            ({"en": 0.99}, "hi", "en"),
+            ({"hi": 0.49, "en": 0.35}, "en", "hi"),
+            ({"en": 0.77, "hi": 0.043}, "en", "hi"),  # "mujhko khaana hai" became "I'll eat my food."
+            ({"zh": 0.71, "en": 0.13}, "hi", "hi"),
+            ({"zh": 0.71, "en": 0.13}, "en", "en"),
+            ({"en": 0.69}, "en", "en"),  # "Yes." in noise
+            ({}, "hi", "hi"),
+        ):
+            self.assertEqual(speech.heard_language(chances, last), right, chances)
+
+    def test_your_words_only_where_they_help(self):
+        server, bodies = speech.WhisperServer("program", "model"), []
+        server.process = mock.Mock(poll=lambda: None)
+        with mock.patch.object(speech.http.client, "HTTPConnection") as connection:
+            connection().getresponse().read.return_value = b'{"text": "hello"}'
+            connection().request = lambda way, place, body, head: bodies.append(body)
+            for language, seconds in (("en", 3), ("en", 1), ("hi", 3)):
+                server.text(bytes(32000 * seconds), language, "Ahmedabad, Unity,", True)
+        self.assertEqual(["Ahmedabad, Unity.".encode() in b for b in bodies], [True, False, False])
+        self.assertEqual([b'name="translate"\r\n\r\ntrue' in b for b in bodies], [False, False, True])
+
+    def test_asks_again_only_after_a_change(self):
+        asked = []
+
+        class Server(speech.WhisperServer):
+            chances = {"en": 0.99}
+
+            def _ask(self, sound, language, words, to_english, **options):
+                asked.append(language)
+                return {"text": language, "language_probabilities": self.chances}
+
+        server = Server("program", "model")
+        self.assertEqual((server.text(b"", "auto"), asked), ("en", ["en"]))
+        server.chances = {"hi": 0.9}
+        self.assertEqual((server.text(b"", "auto"), asked), ("hi", ["en", "en", "hi"]))
+        self.assertEqual((server.text(b"", "auto"), asked), ("hi", ["en", "en", "hi", "hi"]))
+        self.assertEqual((server.text(b"", "en"), asked[4:]), ("en", ["en"]))
+
+
 class SettingsTest(unittest.TestCase):
     def test_remembers(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -32,6 +32,7 @@ class Model:
     speed: int  # these three: 1 to 3
     english: int
     hindi: int
+    translates: bool = False  # Hindi to English
 
     @property
     def mb(self):
@@ -136,7 +137,7 @@ MODELS = {
         "Quick and accurate.", 0.8, 2, 3, 2),
     "large": Model(
         "Large", "ggml-large-v3-q5_0.bin", 1_081_140_203, "d75795ecff3f83b5faa89d1900604ad8c780abd5739fae406de19f23ecd98ad1",
-        "The most accurate, but slower.", 1.6, 1, 3, 3),
+        "The most accurate, but slower. Can write English when you speak Hindi.", 1.6, 1, 3, 3, True),
 }  # fmt: skip
 FIRST = "medium"  # until you choose
 

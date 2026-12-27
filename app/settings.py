@@ -19,7 +19,9 @@ else:
 
 class Settings:
     # mic: the lasting key of yours. download: False after you cancelled it, so it does not start by itself again
-    DEFAULTS = {"language": "auto", "connect": "auto", "mic": "", "model": "medium", "download": True}
+    # words: names that Whisper should know. spoken: "new line" makes one. colour: of the app. sign: over other windows. stay: near the clock after you close the window
+    DEFAULTS = {"language": "auto", "write": "same", "words": "", "spoken": True, "enter": False, "colour": "blue", "connect": "auto", "mic": "",
+                "model": "medium", "download": True, "sign": True, "stay": False}  # fmt: skip
 
     def __init__(self, path=None):
         self.path = Path(path or FOLDER / "settings.json")

@@ -1,4 +1,7 @@
-"""Types text where the cursor is, in any app and any language."""
+"""Types text where the cursor is, in any app and any language.
+
+A new line is Shift+Enter: a chat then goes on in the same message, and does not send it.
+"""
 
 import ctypes
 import sys
@@ -12,6 +15,13 @@ SAVED = "The text is saved below, so you can copy it."
 
 def _units(text):
     return array("H", text.encode("utf-16-le"))
+
+
+def type_text(text):
+    for i, line in enumerate(text.split("\n")):
+        if i:
+            press_enter(shift=True)
+        _type_line(line)
 
 
 if sys.platform == "win32":
@@ -32,7 +42,7 @@ if sys.platform == "win32":
 
     _user32 = ctypes.WinDLL("user32", use_last_error=True)
     _user32.SendInput.argtypes = [wintypes.UINT, wintypes.LPVOID, ctypes.c_int]
-    _KEY_UP, _UNICODE, _ENTER = 0x0002, 0x0004, 0x0D
+    _KEY_UP, _UNICODE, _ENTER, _SHIFT = 0x0002, 0x0004, 0x0D, 0x10
 
     def _send(keys):
         inputs = (_Input * len(keys))()
@@ -42,14 +52,15 @@ if sys.platform == "win32":
         if _user32.SendInput(len(inputs), inputs, ctypes.sizeof(_Input)) != len(inputs):
             raise Problem("That window did not take the text", "It may be running as administrator. " + SAVED)
 
-    def type_text(text):
+    def _type_line(text):
         units = _units(text)
         for i in range(0, len(units), 40):  # small groups, so no app loses letters
             _send([(0, u, _UNICODE | up) for u in units[i : i + 40] for up in (0, _KEY_UP)])
             time.sleep(0.01)
 
-    def press_enter():
-        _send([(_ENTER, 0, 0), (_ENTER, 0, _KEY_UP)])
+    def press_enter(shift=False):
+        enter = [(_ENTER, 0, 0), (_ENTER, 0, _KEY_UP)]
+        _send([(_SHIFT, 0, 0), *enter, (_SHIFT, 0, _KEY_UP)] if shift else enter)
 
     def ask_permission():
         return True
@@ -68,9 +79,9 @@ elif sys.platform == "darwin":
     _core.CFRelease.argtypes = [ctypes.c_void_p]
     _core.CFDictionaryCreate.restype = ctypes.c_void_p
     _core.CFDictionaryCreate.argtypes = [ctypes.c_void_p] * 3 + [ctypes.c_long] + [ctypes.c_void_p] * 2
-    _RETURN = 36
+    _RETURN, _SHIFT = 36, 0x20000
 
-    def _press(key, units=None):
+    def _press(key, units=None, held=0):
         if not _app.AXIsProcessTrusted():
             raise Problem(
                 "Allow the app to type",
@@ -78,13 +89,13 @@ elif sys.platform == "darwin":
             )
         for down in (True, False):
             event = _app.CGEventCreateKeyboardEvent(None, key, down)
-            _app.CGEventSetFlags(event, 0)  # held Shift or Cmd must not change the text
+            _app.CGEventSetFlags(event, held)  # held Shift or Cmd must not change the text
             if units is not None:
                 _app.CGEventKeyboardSetUnicodeString(event, len(units), units.buffer_info()[0])
             _app.CGEventPost(0, event)
             _core.CFRelease(event)
 
-    def type_text(text):
+    def _type_line(text):
         units = _units(text)
         start = 0
         while start < len(units):
@@ -95,8 +106,8 @@ elif sys.platform == "darwin":
             start = end
             time.sleep(0.005)
 
-    def press_enter():
-        _press(_RETURN)
+    def press_enter(shift=False):
+        _press(_RETURN, held=_SHIFT if shift else 0)
 
     def ask_permission():
         """Shows the Mac's own question the first time. True if typing is allowed."""

@@ -107,6 +107,17 @@ class Finding(unittest.TestCase):
         self.usb[0].close()
         self.assertLess(self.seconds_until("Bluetooth"), 1)
 
+    def test_the_mic_falls_asleep_and_wakes_up(self):
+        self.thread.start()
+        self.seconds_until("Bluetooth")
+        self.told.clear()
+        self.air = lambda: time.sleep(0.7) or Pretended("Bluetooth")  # then you press its button
+        self.found_by_air[0].message = b"@SLEEP\n"
+        self.assertLess(self.seconds_until("Bluetooth"), 2)
+        news = [e for e in self.told if e[0] in ("asleep", "connection")]
+        self.assertEqual(news, [("asleep", None), ("connection", "searching"), ("connection", "Bluetooth")])
+        self.assertTrue(self.found_by_air[0].closed)
+
     def test_no_bluetooth(self):
         def missing():
             raise NoBluetooth("off")
@@ -204,7 +215,8 @@ class PretendedWhisper:
     def start(self):
         self.running = True
 
-    def text(self, sound, language):
+    def text(self, sound, language, *more):
+        self.asked = (language, *more)
         self.go_on.wait(5)
         if not self.running:
             raise core.Problem("stopped", "")
@@ -220,6 +232,7 @@ class PretendedModel:
 
     def __init__(self, name, here):
         self.name, self.here = name, here
+        self.translates = name == "Small"  # here only, to test it
         self.finish = threading.Event()
         self.downloads = 0
 
@@ -353,6 +366,51 @@ class Speech(unittest.TestCase):
         self.assertEqual([v[0] for e, v in self.told if e == "problem"], ["Small does not work on this computer"])
         self.assertEqual(self.settings["model"], "medium")
         self.assertTrue(self.whispers["Medium"][0].running)
+
+    def say(self, **settings):
+        """Says something, and gives what was typed and pressed."""
+        for name, value in settings.items():
+            self.settings[name] = value
+        keys = []
+        with mock.patch.object(core, "type_text", keys.append), \
+             mock.patch.object(core, "press_enter", lambda: keys.append("ENTER")), \
+             mock.patch.object(core.speech, "has_speech", lambda sound: True):  # fmt: skip
+            before = len(self.told)
+            self.core._heard("sound", b"sound")
+            self.wait_for("activity", "typed", before)
+        return keys
+
+    def test_enter_after_every_text(self):
+        self.start()
+        self.wait_for("activity", "ready")
+        self.assertEqual(self.say(), ["hello "])
+        self.assertEqual(self.say(enter=True), ["hello", "ENTER"])
+
+    def test_short_presses_and_spoken_lines(self):
+        self.start()
+        self.wait_for("activity", "ready")
+        typed = []
+        with mock.patch.object(core, "type_text", typed.append), mock.patch.object(core, "press_enter", lambda: typed.append("ENTER")):
+            for press in ("bullet", "bullet", "line", "bullet", "enter", "bullet"):  # a new line only if it is needed
+                before = len(self.told)
+                self.core._heard(press, None)
+                self.wait_for("activity", press, before)
+        self.assertEqual(typed, ["• ", "\n• ", "\n", "• ", "ENTER", "• "])
+        for text, spoken, expected in (("Milk, new line, eggs.", True, "Milk\nEggs. "), ("New line.", True, "\n"),
+                                       ("Bullet point tea", True, "• Tea "), ("Milk, new line, eggs.", False, "Milk, new line, eggs. ")):  # fmt: skip
+            with mock.patch.object(core.speech, "speech_only", lambda _, text=text: text):
+                self.assertEqual(self.say(spoken=spoken), [expected])
+
+    def test_words_and_english_reach_whisper(self):
+        self.models["small"].here = True
+        self.start()
+        self.wait_for("activity", "ready")
+        self.say(words="Ahmedabad", write="english")
+        self.assertEqual(self.whispers["Medium"][0].asked, ("auto", "Ahmedabad", False))  # it cannot translate
+        self.core.choose_model("small")
+        self.wait_for("model", "small")
+        self.say()
+        self.assertEqual(self.whispers["Small"][0].asked, ("auto", "Ahmedabad", True))
 
     def test_unexpected_errors_are_tried_again(self):
         find = mock.Mock(side_effect=[PermissionError("a virus scanner holds the file"), "Medium", "Medium"])

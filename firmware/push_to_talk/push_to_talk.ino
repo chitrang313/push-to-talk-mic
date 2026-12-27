@@ -10,12 +10,15 @@
 //   @STATUS <mic> <battery volts>   mic: OK, NODATA, STUCK, SIDE or WAIT. 0.00 volts = USB power
 //   @APPROVE                        a new computer: press the button to allow it
 //   @START ... @END                 a recording, sent while the button is held
-//   @ENTER                          the button was pressed twice
+//   @LINE, @ENTER, @BULLET          the button was pressed 1, 2 or 3 times
+//   @SLEEP                          nobody used it for a while. Its button wakes it up
 //   @MIC <key>                      by USB only: this board's key, so the app knows it again by Bluetooth
 
 #include <ESP_I2S.h>
 #include <Preferences.h>
 #include <driver/gpio.h>
+#include <driver/rtc_io.h>
+#include <esp_sleep.h>
 #include "bluetooth.h"
 #include "logic.h"
 
@@ -37,6 +40,8 @@ const int PIN_LED = 48;
 const uint32_t RATE = 16000;  // sound samples per second, what Whisper uses
 const uint32_t MAX_SECONDS = 30;
 const size_t CLICK = RATE * 40 / 1000;  // 40 ms cut from the end: the click of the button being released
+const uint32_t SLEEP_ALONE = 5 * 60000;    // on the battery: this long without an app,
+const uint32_t SLEEP_UNUSED = 30 * 60000;  // or this long without a press of the button
 const float BATTERY_FIX = 1.00f;  // multimeter volts / printed volts
 
 const uint32_t OFF = 0x000000, RED = 0x300000, GREEN = 0x002800, BLUE = 0x000030;
@@ -217,7 +222,7 @@ void printReport() {
   if (!micStarted) out.println("MIC      the S3 could not start its sound input. Press RST and try again.");
   printMic();
   if (buttonStuck) out.println("BUTTON   reads pressed all the time. Use two legs at opposite corners.");
-  else out.println("BUTTON   ready. Hold it and talk. Press twice quickly for Enter.");
+  else out.println("BUTTON   ready. Hold it and talk. Short presses: 1 = new line, 2 = Enter, 3 = bullet point.");
   printBattery();
 }
 
@@ -347,6 +352,12 @@ void finishRecording() {
   sendRecording();
 }
 
+void pressed(int times, const char *name, const char *message) {
+  flash(BLUE, times);
+  out.printf("\r\nBUTTON   %d short press%s = %s\r\n", times, times == 1 ? "" : "es", name);
+  tellApp(message);
+}
+
 void handleButton() {
   const bool down = digitalRead(PIN_BUTTON) == LOW;
   if (buttonStuck) {
@@ -360,6 +371,7 @@ void handleButton() {
         if (millis() - askedAt < 1000) break;  // you wanted to talk, and had no time to see the question
         approve(ble.app());
         askApproval = false;
+        button.ignore();
         flash(GREEN, 2);
         heardProgram(wireless, true);
         break;
@@ -377,16 +389,10 @@ void handleButton() {
     case Press::HoldEnd:
       if (recording) finishRecording();
       break;
-    case Press::Tap:
-      capturing = false;
-      out.println("\r\nBUTTON   short press");
-      break;
-    case Press::Double:
-      capturing = false;
-      flash(BLUE, 1);
-      out.println("\r\nBUTTON   double press = ENTER");
-      tellApp("@ENTER\n");
-      break;
+    case Press::Tap: capturing = false; break;
+    case Press::One: pressed(1, "NEW LINE", "@LINE\n"); break;
+    case Press::Two: pressed(2, "ENTER", "@ENTER\n"); break;
+    case Press::Three: pressed(3, "BULLET POINT", "@BULLET\n"); break;
     case Press::None: break;
   }
   if (recording && soundLen >= soundMax) {
@@ -429,6 +435,28 @@ void swapKeys(Port &p) {
   p.stream->printf("@MIC %s\n", hex);
 }
 
+// The button wakes it up. Then it starts like after switching on.
+void goToSleep() {
+  out.println("\r\nPOWER    asleep. Press the button to wake it up.");
+  tellApp("@SLEEP\n");
+  delay(300);  // the message needs a moment to get out
+  i2s.end();
+  led(OFF);
+  delay(5);
+  rtc_gpio_pullup_en((gpio_num_t)PIN_BUTTON);
+  rtc_gpio_pulldown_dis((gpio_num_t)PIN_BUTTON);
+  esp_sleep_enable_ext0_wakeup((gpio_num_t)PIN_BUTTON, LOW);
+  esp_deep_sleep_start();
+}
+
+void sleepIfUnused() {
+  static uint32_t used = 0, seen = 0;  // when the button was pressed, and when an app was here
+  const uint32_t now = millis();
+  if (digitalRead(PIN_BUTTON) == LOW || !batteryOn() || HWCDCSerial.isPlugged()) used = seen = now;
+  if (pcReady()) seen = now;
+  if (now - used > SLEEP_UNUSED || (now - seen > SLEEP_ALONE && now - used > SLEEP_ALONE)) goToSleep();
+}
+
 void readCommands() {
   if (!ble.connected()) wireless.app = wireless.sending = askApproval = false;
   for (Port &p : ports) {
@@ -449,6 +477,7 @@ void readCommands() {
       }
       else if (!strncmp(p.line, "key ", 4) && &p != &wireless) swapKeys(p);
       else if (!strcmp(p.line, "?")) printReport();
+      else if (!strcmp(p.line, "sleep") && &p != &wireless) goToSleep();  // to try it out
     }
     if (p.app && millis() - p.heardAt > 8000) p.app = p.live = false;
   }
@@ -489,8 +518,10 @@ void checkHardware() {
 }
 
 void setup() {
+  led(RED);  // the program runs. Everything after this needs more power: if it stays red, the voltage is too low
   HWCDCSerial.begin(921600);
   Serial0.begin(921600);
+  rtc_gpio_deinit((gpio_num_t)PIN_BUTTON);  // it may have woken the board, and then it is not a normal pin yet
   pinMode(PIN_BUTTON, INPUT_PULLUP);
   store.begin("mic-test");
   store.getBytes("apps", apps, sizeof(apps));
@@ -529,6 +560,8 @@ void loop() {
     for (Port &p : ports) sendLive(p, soundLen - CLICK);
   }
   checkHardware();
+  sleepIfUnused();
   ble.keepVisible(!cableApp());
   updateLed();
+  setCpuFrequencyMhz(capturing || !pcReady() ? 240 : 80);  // slower while it only waits: that saves battery
 }

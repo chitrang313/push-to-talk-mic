@@ -82,6 +82,17 @@ class StateTest(unittest.TestCase):
             self.assertEqual(self.after(("status", (name, 0.0))).light, "yellow")
         self.assertEqual(self.after(("status", ("WAIT", 0.0))).title, "Ready")
 
+    def test_asleep(self):
+        self.after(("activity", "ready"), ("connection", "Bluetooth"))
+        self.assertEqual(self.after(("asleep", None), ("connection", "searching")).title, "Your mic is asleep")
+        self.after(("connection", "Bluetooth"))
+        self.assertEqual(self.after(("connection", "searching")).title, "Looking for your mic")
+
+    def test_short_presses(self):
+        self.after(("connection", "USB"), ("activity", "ready"))
+        self.assertEqual([self.after(("activity", what)).title for what in ("line", "enter", "bullet")],
+                         ["New line", "Enter pressed", "Bullet point"])  # fmt: skip
+
     def test_battery(self):
         self.assertIsNone(battery_percent(0.0))
         self.assertEqual([battery_percent(v) for v in (4.2, 4.15, 3.78, 3.2, 3.0)], [100, 100, 50, 0, 0])
@@ -89,6 +100,16 @@ class StateTest(unittest.TestCase):
         self.assertEqual(steps, sorted(steps))
         self.after(("connection", "Bluetooth"), ("status", ("OK", 3.78)))
         self.assertEqual(self.state.battery, 50)
+
+    def test_battery_does_not_jump(self):
+        self.after(("connection", "Bluetooth"))
+        shown = []
+        for volts in (3.837, 3.851, 3.83, 3.844, 3.851, 3.81, 3.83, 3.84, 4.05, 0.0, 3.78):
+            self.after(("status", ("OK", volts)))
+            shown.append(self.state.battery)
+        self.assertEqual(shown, [61, 61, 61, 61, 61, 56, 56, 61, 90, None, 50])
+        self.after(("connection", "searching"), ("connection", "Bluetooth"))
+        self.assertIsNone(self.state.battery)  # it may be a charged one now
 
 
 if __name__ == "__main__":

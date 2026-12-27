@@ -38,6 +38,7 @@ For every wire step by step, download this project (**Code > Download ZIP**) and
 **Before you connect power**
 
 - Set the MT3608 to **5.0 V before** you connect it to the board. A higher voltage can destroy the board.
+- Check your multimeter first: a new AA battery must show 1.5 to 1.6 V. A meter with a low battery of its own shows too much, and then your 5.0 V is really less.
 - Turn the slide switch **off** before you plug a USB cable into the board, and before you charge.
 - The mic's VDD goes to **3V3**, never to 5Vin.
 
@@ -65,6 +66,7 @@ On a Mac, open `firmware/push_to_talk/push_to_talk.ino` in Arduino IDE. The sett
 | `MIC the SD wire is stuck high` | SD must not touch 3V3 |
 | `MIC works, but L/R is not on GND` | L/R to GND |
 | `BUTTON reads pressed all the time` | Use two legs at opposite corners |
+| The RGB light is fine by USB, but stays dark on the battery | The board gets too little voltage: the 5.0 V setting, your multimeter's own battery, and thin or loose power wires |
 | `POWER it restarted because the voltage dropped` | The 5.0 V setting, and thin or loose power wires |
 | `COM5 is used by another program` | Close the app and Arduino IDE |
 

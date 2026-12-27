@@ -14,6 +14,8 @@ MIC_FAULTS = {
     "SIDE": ("The microphone uses the wrong side", "Connect its L/R pin to GND."),
 }
 
+PRESSED = {"line": "New line", "enter": "Enter pressed", "bullet": "Bullet point"}  # 1, 2 and 3 short presses
+
 # A lithium cell's volts and how full it is then, while the board uses a little power.
 _FULL = ((4.15, 100), (4.05, 90), (3.97, 80), (3.90, 70), (3.83, 60), (3.78, 50), (3.74, 40), (3.70, 30), (3.65, 20),
          (3.55, 10), (3.40, 5), (3.20, 0))  # fmt: skip
@@ -45,10 +47,11 @@ class State:
     def __init__(self, now=time.monotonic):
         self.now = now
         self.connection = "searching"
+        self.asleep = False
         self.activity = ""  # the latest thing that happened, and when
         self.since = now()
         self.ready = False  # speech to text is loaded
-        self.mic, self.volts = "WAIT", 0.0
+        self.mic, self.battery = "WAIT", None  # how full it is in percent, None without a battery
         self.model = None  # the speech model in use
         self.wanted = FIRST  # the one that is being downloaded
         self.download = None  # 0 to 1, how much of that is here
@@ -59,10 +62,14 @@ class State:
     def on(self, event, value):
         if event == "connection":
             if value not in ("USB", "Bluetooth"):
-                self.mic, self.volts = "WAIT", 0.0
+                self.mic, self.battery = "WAIT", None
                 if self.activity in ("listening", "approve"):
                     self._now_doing("")
+            else:
+                self.asleep = False
             self.connection = value
+        elif event == "asleep":
+            self.asleep = True
         elif event == "activity":
             if value == "starting":
                 self.ready = False
@@ -76,7 +83,8 @@ class State:
         elif event == "model":
             self.model = value
         elif event == "status":
-            self.mic, self.volts = value
+            self.mic, volts = value
+            self._follow_battery(battery_percent(volts))
             if self.activity == "approve":
                 self._now_doing("")
         elif event == "text":
@@ -88,13 +96,14 @@ class State:
     def _now_doing(self, activity):
         self.activity, self.since = activity, self.now()
 
+    def _follow_battery(self, percent):
+        """The voltage drops a little while the mic sends, and comes back. Show only a real change."""
+        if None in (percent, self.battery) or percent <= self.battery - 2 or percent >= self.battery + 5:
+            self.battery = percent
+
     @property
     def connected(self):
         return self.connection in ("USB", "Bluetooth")
-
-    @property
-    def battery(self):
-        return battery_percent(self.volts) if self.connected else None
 
     def view(self):
         age = self.now() - self.since
@@ -105,8 +114,8 @@ class State:
             return View(WORK, "Converting", "Turning your voice into text.", "converting")
         if doing == "typed" and age < 3:
             return View(READY, "Typed", f"It took {self.seconds:.1f} seconds.", "typed")
-        if doing == "enter" and age < 2:
-            return View(READY, "Enter pressed", "", "typed")
+        if doing in PRESSED and age < 2:
+            return View(READY, PRESSED[doing], "", "typed")
         if doing == "nothing" and age < 5:
             return View(FAULT, "No speech heard", "Hold the button while you talk, close to the mic.")
         if doing == "problem" and age < 12:
@@ -144,10 +153,12 @@ class State:
         if self.connection == "restarting":
             return View(WORK, "Restarting Bluetooth", "This takes a few seconds.")
         if self.connection == "other mic":
-            return View(FAULT, "This is a different mic", "Is it yours? Plug it in by USB once, or choose Connect by, Use a new mic.")
+            return View(FAULT, "This is a different mic", "Is it yours? Plug it in by USB once, or see Settings, App, Connect by, Use a new mic.")
         if self.connection == "usb busy":
             return View(FAULT, "The USB port is busy", "Close the other program that uses it, such as Arduino IDE.")
-        return View(NONE, "Looking for your mic", "Switch it on, or plug in its USB cable.")
+        if self.asleep:
+            return View(NONE, "Your mic is asleep", "Press its button to wake it up.")
+        return View(NONE, "Looking for your mic", "Press its button, switch it on, or plug in its USB cable.")
 
     def note(self):
         """A second line of news, while the title is about something else. With a button, or "" for none."""

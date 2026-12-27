@@ -10,8 +10,10 @@ enum class Press {
   Down,     // just pressed: start keeping sound, so the first word is not lost
   Hold,     // held long enough: this is a real recording
   HoldEnd,  // released after a hold: recording finished
-  Tap,      // one short press: throw the sound away
-  Double    // second short press soon after the first: Enter
+  Tap,      // a short press ended: throw the sound away. What it means comes later, when no other one follows
+  One,      // it was one short press: new line
+  Two,      // two: Enter
+  Three     // three: bullet point
 };
 
 class Button {
@@ -19,6 +21,7 @@ class Button {
   static const uint32_t DEBOUNCE_MS = 15;
   static const uint32_t HOLD_MS = 250;  // shorter than this is a tap
   static const uint32_t GAP_MS = 350;   // longest pause between two taps
+  static const int MOST_TAPS = 3;       // after the last one there is nothing to wait for
 
   Press update(bool down, uint32_t now) {
     if (down != raw_) {
@@ -29,25 +32,39 @@ class Button {
       stable_ = raw_;
       if (stable_) {
         downAt_ = rawAt_;
-        held_ = false;
+        held_ = other_ = false;
         return Press::Down;
       }
       if (held_) return Press::HoldEnd;
-      const bool second = tapped_ && downAt_ - tapUpAt_ <= GAP_MS;
-      tapped_ = !second;
       tapUpAt_ = rawAt_;
-      return second ? Press::Double : Press::Tap;
+      if (!other_) taps_++;
+      return Press::Tap;
     }
-    if (stable_ && raw_ && !held_ && now - downAt_ >= HOLD_MS) {
+    const bool over = !raw_ && !stable_ && (taps_ >= MOST_TAPS || now - tapUpAt_ > GAP_MS);
+    const bool hold = stable_ && raw_ && !held_ && now - downAt_ >= HOLD_MS;
+    if (taps_ && (over || hold)) return meaning();  // before a hold: first the new line, then you talk
+    if (hold) {
       held_ = true;
-      tapped_ = false;
       return Press::Hold;
     }
     return Press::None;
   }
 
+  // This press was for something else.
+  void ignore() {
+    other_ = true;
+    taps_ = 0;
+  }
+
  private:
-  bool raw_ = false, stable_ = false, held_ = false, tapped_ = false;
+  Press meaning() {
+    const int taps = taps_;
+    taps_ = 0;
+    return taps == 1 ? Press::One : taps == 2 ? Press::Two : Press::Three;
+  }
+
+  bool raw_ = false, stable_ = false, held_ = false, other_ = false;
+  int taps_ = 0;
   uint32_t rawAt_ = 0, downAt_ = 0, tapUpAt_ = 0;
 };
 

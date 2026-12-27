@@ -1,11 +1,11 @@
-"""Draws the app icon, a gold solder pad on a green board, as icon.ico and icon.icns. Needs no libraries."""
+"""Draws the app icon, the round button of the mic with its green light, as icon.ico and icon.icns. Needs no libraries."""
 
 import math
 import struct
 import zlib
 from pathlib import Path
 
-GREEN, GOLD = (14, 58, 53), (226, 178, 76)
+BLUE, WHITE, GREEN = (42, 62, 177), (255, 255, 255), (47, 196, 111)
 
 
 def png(size):
@@ -18,8 +18,9 @@ def png(size):
             dx, dy = abs(x - middle), abs(y - middle)
             board = cover(corner, math.hypot(max(0, dx - half + corner), max(0, dy - half + corner)))
             far = math.hypot(dx, dy)
-            gold = cover(size * 0.29, far) - cover(size * 0.145, far)
-            rows += bytes(round(g + (o - g) * gold) for g, o in zip(GREEN, GOLD)) + bytes([round(255 * board)])
+            button, light = cover(size * 0.32, far), cover(size * 0.12, far)
+            rows += bytes(round((b + (w - b) * button) * (1 - light) + g * light) for b, w, g in zip(BLUE, WHITE, GREEN))
+            rows.append(round(255 * board))
     part = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
     head = struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)
     return b"\x89PNG\r\n\x1a\n" + part(b"IHDR", head) + part(b"IDAT", zlib.compress(bytes(rows), 9)) + part(b"IEND", b"")

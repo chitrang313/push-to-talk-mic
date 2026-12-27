@@ -82,6 +82,11 @@ def main():
 
     lock = only_one()
     if not lock:
+        if sys.platform == "win32":
+            import tray
+
+            if tray.open_running():
+                return 0
         from tkinter import Tk, messagebox
 
         Tk().withdraw()
