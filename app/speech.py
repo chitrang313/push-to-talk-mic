@@ -29,6 +29,7 @@ MODEL_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/" + MODEL
 NO_WHISPER = "The speech program did not work"
 NO_DOWNLOAD = "The speech model could not be downloaded"
 MODEL_SHA256 = "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2"
+MODEL_SIZE = 574_041_195
 
 SHORTEST = 0.3  # seconds
 QUIET_DB = -46  # anything quieter than this has no speech in it
@@ -78,12 +79,59 @@ def find_model(folder=FOLDER):
     return None
 
 
-def download_model(progress, folder=FOLDER, url=MODEL_URL, sha256=MODEL_SHA256):
-    """Gets the model once. Carries on where it stopped if the internet drops."""
+def _is_model(path, sha256):
+    with open(path, "rb") as file:
+        return hashlib.file_digest(file, "sha256").hexdigest() == sha256
+
+
+def _other_copies():
+    """Where the same file often is already: from another speech program, or downloaded by hand."""
+    hub = Path(os.environ.get("HF_HOME") or Path.home() / ".cache" / "huggingface") / "hub"
+    yield from hub.glob("models--ggerganov--whisper.cpp/snapshots/*/" + MODEL)
+    if sys.platform == "win32":  # a Mac would first ask you for permission to look there
+        yield from (Path.home() / "Downloads").glob(MODEL.replace(".bin", "*.bin"))
+
+
+def reuse_model(folder=FOLDER, copies=_other_copies, size=MODEL_SIZE, sha256=MODEL_SHA256):
+    """Saves the download if this computer has the model already. The other file stays as it is."""
+    new = folder / (MODEL + ".new")
+    for path in copies():
+        try:
+            if path.stat().st_size != size or not _is_model(path, sha256):
+                continue
+            folder.mkdir(parents=True, exist_ok=True)
+            new.unlink(missing_ok=True)
+            try:
+                os.link(path.resolve(), new)  # both names share one file, so it takes no extra space
+            except OSError:  # on another disk
+                shutil.copyfile(path, new)
+            new.replace(folder / MODEL)
+            (folder / (MODEL + ".part")).unlink(missing_ok=True)
+            log.info("took the speech model from %s", path.parent.name)
+            return folder / MODEL
+        except OSError as error:
+            log.info("cannot take the speech model from there: %s", type(error).__name__)
+            new.unlink(missing_ok=True)
+    return None
+
+
+def part_here(folder=FOLDER, size=MODEL_SIZE):
+    """How much of the model an unfinished download has left, 0 to 1."""
+    part = folder / (MODEL + ".part")
+    return min(1.0, part.stat().st_size / size) if part.exists() else 0.0
+
+
+def download_model(progress, go_on=lambda: True, folder=FOLDER, url=MODEL_URL, sha256=MODEL_SHA256):
+    """Gets the model once. Carries on where it stopped, after a break or another day.
+
+    Gives None if go_on() says no. What has arrived by then is kept.
+    """
     folder.mkdir(parents=True, exist_ok=True)
     part = folder / (MODEL + ".part")
     tries = 0
     while tries < 6:
+        if not go_on():
+            return None
         have = started = part.stat().st_size if part.exists() else 0
         request = urllib.request.Request(url, headers={"Range": f"bytes={have}-"} if have else {})
         try:
@@ -94,7 +142,7 @@ def download_model(progress, folder=FOLDER, url=MODEL_URL, sha256=MODEL_SHA256):
                 if shutil.disk_usage(folder).free < total - have + 200_000_000:
                     raise Problem("Not enough free disk space", f"The speech model needs {total // 1_000_000} MB. Free some space.")
                 with open(part, "ab" if have else "wb") as file:
-                    while block := answer.read(1 << 18):
+                    while go_on() and (block := answer.read(1 << 18)):
                         file.write(block)
                         have += len(block)
                         progress(have / total)
@@ -110,9 +158,7 @@ def download_model(progress, folder=FOLDER, url=MODEL_URL, sha256=MODEL_SHA256):
         time.sleep(min(2**tries, 15))
     else:
         raise Problem(NO_DOWNLOAD, "Check the internet connection. The app tries again soon.")
-    with open(part, "rb") as file:
-        good = hashlib.file_digest(file, "sha256").hexdigest() == sha256
-    if not good:
+    if not _is_model(part, sha256):
         part.unlink()
         raise Problem("The speech model arrived damaged", "The app downloads it again.")
     part.replace(folder / MODEL)

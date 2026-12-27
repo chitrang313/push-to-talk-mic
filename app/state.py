@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from devices import can_restart_bluetooth
 
 READY, TALK, WORK, ASK, FAULT, NONE = "green", "red", "gold", "blue", "yellow", "off"
+MODEL_MB = 547
 
 MIC_FAULTS = {
     "NODATA": ("No signal from the microphone", "Check its SD, SCK, WS and VDD wires."),
@@ -37,6 +38,7 @@ class View:
     hint: str = ""
     step: str = ""  # listening, converting or typed
     button: str = ""  # something the user can click
+    part: float | None = None  # 0 to 1, how much is downloaded
 
 
 class State:
@@ -47,7 +49,8 @@ class State:
         self.since = now()
         self.ready = False  # speech to text is loaded
         self.mic, self.volts = "WAIT", 0.0
-        self.download = None
+        self.download = None  # 0 to 1, how much of the speech model is here
+        self.cancelled = False
         self.seconds = 0.0
         self.problem = None
 
@@ -60,13 +63,13 @@ class State:
             self.connection = value
         elif event == "activity":
             if value == "starting":
-                self.download = None
+                self.download, self.cancelled = None, False
             elif value == "ready":
                 self.ready = True
             else:
                 self._now_doing(value)
-        elif event == "download":
-            self.download = value
+        elif event in ("download", "no model"):
+            self.download, self.cancelled = value, event == "no model"
         elif event == "status":
             self.mic, self.volts = value
             if self.activity == "approve":
@@ -108,7 +111,10 @@ class State:
         if doing == "approve":
             return View(ASK, "Press the button on your mic", "That allows this computer to use it.")
         if self.download is not None and not self.ready:
-            return View(WORK, "Downloading the speech model", self._download_text())
+            if self.cancelled:
+                return View(ASK, "Speech model missing", self._missing_text(), button="Download", part=self.download)
+            return View(WORK, "Downloading the speech model", self._download_text() + " This happens only once.",
+                        button="Cancel", part=self.download)  # fmt: skip
         if not self.ready:
             return View(WORK, "Getting ready", "Loading the speech model.")
         if self.mic in MIC_FAULTS:
@@ -116,7 +122,12 @@ class State:
         return View(READY, "Ready", "Hold the button and talk. Press twice for Enter.")
 
     def _download_text(self):
-        return f"{self.download:.0%} of 547 MB. This happens only once."
+        return f"{self.download:.0%} of {MODEL_MB} MB."
+
+    def _missing_text(self):
+        here = round(self.download * MODEL_MB)
+        size = f"{here} of {MODEL_MB} MB are here already." if here else f"It is {MODEL_MB} MB."
+        return "The app needs it to turn your voice into text. " + size
 
     def _not_connected(self):
         if self.connection == "no bluetooth":
@@ -133,7 +144,11 @@ class State:
         return View(NONE, "Looking for your mic", "Switch it on, or plug in its USB cable.")
 
     def note(self):
-        """A second line of news, while the title is about something else."""
+        """A second line of news, while the title is about something else. With a button, or "" for none."""
         if self.ready or self.connected:
-            return ""
-        return f"Speech model: {self._download_text()}" if self.download is not None else "Loading the speech model."
+            return "", ""
+        if self.download is None:
+            return "Loading the speech model.", ""
+        if self.cancelled:
+            return "The speech model is missing.", "Download"
+        return f"Speech model: {self._download_text()}", "Cancel"

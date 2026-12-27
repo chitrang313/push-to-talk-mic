@@ -94,6 +94,11 @@ class Window:
         self._pictures()
         self._build()
         self.core = core_factory(lambda event, value: self.news.put((event, value)))
+        self.actions = {
+            "Restart Bluetooth": self.core.restart_bluetooth,
+            "Cancel": self.core.cancel_download,
+            "Download": self.core.download,
+        }
         root.protocol("WM_DELETE_WINDOW", self.close)
         if sys.platform == "darwin":
             root.createcommand("::tk::mac::Quit", self.close)
@@ -132,6 +137,11 @@ class Window:
         self.head = tk.Canvas(root, height=px(HEAD), bg=MASK, highlightthickness=0)
         self.head.pack(fill="x")
         self.head.bind("<Configure>", lambda _: self._redraw())
+        self.clickable = {}  # what the button and the link in the picture do now
+        for tag in ("button", "link"):
+            self.head.tag_bind(tag, "<Button-1>", lambda _, tag=tag: self.actions[self.clickable[tag]]())
+            self.head.tag_bind(tag, "<Enter>", lambda _: self.head.config(cursor=HAND))
+            self.head.tag_bind(tag, "<Leave>", lambda _: self.head.config(cursor=""))
 
         self.settings_row = tk.Frame(root, bg=MASK, padx=px(24), pady=px(14))
         self.settings_row.pack(side="bottom", fill="x")
@@ -234,6 +244,9 @@ class Window:
         self.drawn = now
         c, px, width = self.head, self.px, self.head.winfo_width()
         c.delete("all")
+        self.clickable = {"button": view.button, "link": self.state.note()[1]}
+        if not any(self.clickable.values()):
+            c.config(cursor="")
         c.create_image(px(42), px(48), image=self.light[view.light])
         wide = width - px(78) - px(20)
         title = c.create_text(px(78), px(26), text=view.title, anchor="nw", fill=SILK, font=self.font(21), width=wide)
@@ -241,9 +254,14 @@ class Window:
             passed = int(self.state.now() - self.state.since)
             c.create_text(width - px(24), px(26), text=f"{passed // 60}:{passed % 60:02}", anchor="ne", fill=SILK, font=self.font(21))
         below = c.bbox(title)[3] + px(3)
-        c.create_text(px(78), below, text=view.hint, anchor="nw", fill=DIM, font=self.font(12), width=wide)
-        if view.button:
-            self._button(view.button, width)
+        hint = c.create_text(px(78), below, text=view.hint, anchor="nw", fill=DIM, font=self.font(12), width=wide)
+        if view.part is not None:
+            y, full = c.bbox(hint)[3] + px(12), px(78) + wide * view.part
+            c.create_rectangle(px(78), y - px(2), px(78) + wide, y + px(2), fill=TRACE, width=0)
+            c.create_rectangle(px(78), y - px(2), full, y + px(2), fill=GOLD, width=0)
+            self._button(view.button, y + px(13))
+        elif view.button:
+            self._button(view.button, px(118))
         else:
             self._path(view, width)
         self._device(width)
@@ -272,22 +290,24 @@ class Window:
             c.create_text(at[i] + (px(-12), 0, px(12))[i], y + px(26), text=name, anchor=("nw", "n", "ne")[i],
                           fill=SILK if i == done else DIM, font=self.font(10))  # fmt: skip
 
-    def _button(self, text, width):
-        c, px = self.head, self.px
-        x, y = px(78), px(118)
-        words = c.create_text(x + px(16), y + px(9), text=text, anchor="nw", fill=INK, font=self.font(12, weight="bold"), tags="button")
+    def _button(self, text, y):
+        c, px, x = self.head, self.px, self.px(78)
+        quiet = text == "Cancel"  # gold is for what helps you to go on
+        words = c.create_text(x + px(16), y + px(7), text=text, anchor="nw", fill=SILK if quiet else INK,
+                              font=self.font(12, weight="bold"), tags="button")  # fmt: skip
         box = c.bbox(words)
-        back = c.create_rectangle(x, y, box[2] + px(16), box[3] + px(9), fill=GOLD, width=0, tags="button")
+        back = c.create_rectangle(x, y, box[2] + px(16), box[3] + px(7), fill=MASK if quiet else GOLD,
+                                  outline=DIM if quiet else GOLD, width=max(1, px(1)), tags="button")  # fmt: skip
         c.tag_lower(back, words)
-        c.tag_bind("button", "<Button-1>", lambda _: self.core.restart_bluetooth())
-        c.tag_bind("button", "<Enter>", lambda _: c.config(cursor=HAND))
-        c.tag_bind("button", "<Leave>", lambda _: c.config(cursor=""))
 
     def _device(self, width):
         c, px, state = self.head, self.px, self.state
         y = px(HEAD - 26)
         words = {"USB": "Connected by USB cable", "Bluetooth": "Connected by Bluetooth"}.get(state.connection, "Mic not connected")
-        c.create_text(px(24), y, text=state.note() or words, anchor="w", fill=SILK if state.connected else DIM, font=self.font(12))
+        note, link = state.note()
+        c.create_text(px(24), y, text=note or words, anchor="w", fill=SILK if state.connected else DIM, font=self.font(12))
+        if link:
+            c.create_text(width - px(24), y, text=link, anchor="e", fill=GOLD, font=self.font(12, weight="bold"), tags="link")
         if not state.connected:
             return
         if state.battery is None:

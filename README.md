@@ -44,6 +44,10 @@ After you install a newer version, macOS can forget the Accessibility permission
 
 The app downloads the speech model once (547 MB). If the internet drops, it carries on from the same place. After that, the app works without internet.
 
+- **Not now?** Click **Cancel**. What has arrived is kept, and nothing is downloaded until you click **Download**. Then it carries on from there.
+- **A new version of the app** uses the model you have. It is not downloaded again.
+- **You have the file already?** The app looks for `ggml-large-v3-turbo-q5_0.bin` in its own folder, among the models of Hugging Face, and on Windows also in **Downloads**. It checks the file and uses it.
+
 ## 2. Connect the mic
 
 You do not need to add the mic in the Bluetooth settings of your computer. The app finds it.
@@ -83,7 +87,8 @@ The light in the app and the light on the mic use the same colours.
 | **Bluetooth does not answer** | The Bluetooth of this computer is stuck | Click **Restart Bluetooth**, or use the cable |
 | **Plug in the USB cable** | This computer has no Bluetooth, or it is off | Use the cable, or switch Bluetooth on |
 | **Press the button on your mic** | This computer is new for the mic | Press the button once |
-| **Downloading the speech model** | Only at the first start | Wait |
+| **Downloading the speech model** | Only at the first start | Wait, or click **Cancel** |
+| **Speech model missing** | You cancelled the download | Click **Download** to carry on |
 | **Getting ready** | The speech model is loading | Wait a few seconds |
 | **Ready** | All is well | Hold the button and talk |
 | **Listening** | It hears you. The line moves with your voice | Let go when you finish |

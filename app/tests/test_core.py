@@ -239,6 +239,59 @@ class Speech(unittest.TestCase):
         self.core.threads[0].join(2)
         self.assertEqual([w.running for w in self.whispers], [False, False])
 
+    def test_cancel_and_download_later(self):
+        self.whispers[0].go_on.set()
+        tries, finish = [], threading.Event()
+
+        def download_model(progress, go_on):
+            tries.append(1)
+            while go_on():
+                progress(0.5)
+                time.sleep(0.01)
+                if finish.is_set():
+                    return "model"
+            return None
+
+        def wait_for(event, value):
+            end = time.monotonic() + 3
+            while (event, value) not in self.told:
+                self.assertLess(time.monotonic(), end, f"never {event} {value}: {self.told[-5:]}")
+                time.sleep(0.01)
+
+        for name, fake in (("find_model", lambda: None), ("reuse_model", lambda: None), ("part_here", lambda: 0.5),
+                           ("download_model", download_model)):  # fmt: skip
+            patch = mock.patch.object(core.speech, name, fake)
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.core.threads[0].start()
+        wait_for("download", 0.5)
+        self.core.cancel_download()
+        time.sleep(0.1)
+        self.assertEqual(self.told[-1], ("no model", 0.5))
+        self.assertFalse(Settings(self.core.settings.path)["download"])  # it stays cancelled when the app opens again
+        time.sleep(0.1)
+        self.assertEqual(len(tries), 1)
+        self.core._heard("sound", b"")
+        self.assertEqual(self.told[-1][0], "problem")
+        self.assertTrue(self.core.jobs.empty())  # or it would be typed much later, somewhere else
+        finish.set()
+        self.core.download()
+        wait_for("activity", "ready")
+        self.assertTrue(Settings(self.core.settings.path)["download"])
+        self.core.stop()
+
+    def test_closing_while_the_download_is_cancelled(self):
+        self.core.settings["download"] = False
+        self.core = core.Core(self.core.settings, lambda e, v: self.told.append((e, v)))
+        with mock.patch.object(core.speech, "find_model", lambda: None), \
+             mock.patch.object(core.speech, "reuse_model", lambda: None):  # fmt: skip
+            self.core.threads[0].start()
+            time.sleep(0.1)
+            self.assertEqual(self.told[-1][0], "no model")
+            self.core.stop()
+            self.core.threads[0].join(2)
+        self.assertFalse(self.core.threads[0].is_alive())
+
     def test_unexpected_errors_are_tried_again(self):
         self.whispers[0].go_on.set()
         times = []

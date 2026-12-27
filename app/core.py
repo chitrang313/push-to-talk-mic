@@ -10,6 +10,7 @@ status      (mic, battery volts)
 text        (what you said, seconds it took)
 problem     (what is wrong, how to fix it)
 download    0 to 1, only at the very first start
+no model    0 to 1: you cancelled the download, and this much of it is here
 """
 
 import logging
@@ -42,6 +43,10 @@ class Core:
         self.running = True
         self.engine = None
         self.in_front = False  # the app window itself has the cursor
+        self.has_model = self.ready = False  # the speech model is here, and it is loaded
+        self.may_download = threading.Event()  # not set after Cancel, also the next time the app opens
+        if settings["download"]:
+            self.may_download.set()
         self.renew = False  # let go of the mic and look for it again
         self.no_answers = 0  # Bluetooth saw the mic but could not connect, this many times in a row
         self.no_bluetooth = False
@@ -63,6 +68,7 @@ class Core:
     def stop(self):
         """Leaves nothing behind: the mic is free again, and the speech program is gone."""
         self.running = False
+        self.may_download.set()  # ends the waiting for your OK
         if self.engine:
             self.engine.stop()
         if self.threads[1].is_alive():
@@ -79,6 +85,16 @@ class Core:
         """The next mic that is found may be a new one."""
         self.settings["mic"] = ""
         self.reconnect()
+
+    def cancel_download(self):
+        self.settings["download"] = False
+        self.may_download.clear()
+        self.tell("no model", speech.part_here())  # at once, even if the internet hangs just now
+
+    def download(self):
+        self.settings["download"] = True
+        self.tell("download", speech.part_here())
+        self.may_download.set()
 
     def restart_bluetooth(self):
         """Only when the user asks for it: it disconnects all Bluetooth devices for a moment."""
@@ -238,10 +254,13 @@ class Core:
             self.tell("level", max(0.0, min(1.0, (max(speech.loudness(value)) + 50) / 40)))
         elif event == "start":
             self.tell("activity", "listening")
-        elif event == "sound":
-            self.jobs.put(("sound", value))
-        elif event == "enter":
-            self.jobs.put(("enter", None))
+        elif event in ("sound", "enter"):
+            if not self.has_model:  # do not type it much later, somewhere else
+                self.tell("problem", ("The speech model is not here yet", "The app cannot type before it is downloaded."))
+                return
+            if event == "sound" and not self.ready:
+                self.tell("activity", "converting")  # as soon as the model is loaded
+            self.jobs.put((event, value))
         elif event == "approve":
             self.tell("activity", "approve")
         elif event == "status":
@@ -258,6 +277,7 @@ class Core:
             time.sleep(RETRY_SECONDS)
             if not self.running:
                 return
+        self.ready = True
         self.tell("activity", "ready")
         while self.running:
             job, sound = self.jobs.get()
@@ -272,7 +292,10 @@ class Core:
     def _start_speech(self):
         self.tell("activity", "starting")
         try:
-            model = speech.find_model() or speech.download_model(lambda part: self.tell("download", part))
+            model = speech.find_model() or speech.reuse_model() or self._download()
+            if not model:
+                return False  # the app is closing
+            self.has_model = True
             self.tell("activity", "starting")
             speech.start_whisper(model, self.settings["language"], self._use)
             return True
@@ -282,6 +305,17 @@ class Core:
             log.exception("speech did not start")
             self.tell("problem", ("Speech to text did not start", f"{type(error).__name__}. The app tries again soon."))
         return False
+
+    def _download(self):
+        """Gets the model, as often as you cancel it and start it again. None if the app closes first."""
+        go_on = lambda: self.running and self.may_download.is_set()  # noqa: E731
+        while self.running:
+            if not self.may_download.is_set():
+                self.tell("no model", speech.part_here())
+                self.may_download.wait()
+            elif model := speech.download_model(lambda part: go_on() and self.tell("download", part), go_on):
+                return model
+        return None
 
     def _use(self, engine):
         """Knows the engine before it starts, so it can always be stopped. False if the app is closing."""
